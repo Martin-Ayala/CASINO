@@ -8,6 +8,7 @@ import {
   rebuyChips,
   resetForNextRound,
   startRound,
+  toggleBetReady,
 } from "@/games/blackjack/engine";
 import type {
   BlackjackActionType,
@@ -71,6 +72,7 @@ export async function POST(
       playerId: string;
       amount?: number;
       isSideBet?: boolean;
+      force?: boolean;
     };
 
     const state = room.publicState;
@@ -93,6 +95,41 @@ export async function POST(
       case "clear_bet":
         result = clearBet(state, body.playerId);
         break;
+      case "toggle_ready": {
+        result = toggleBetReady(state, body.playerId);
+        // If ALL seated humans are now ready (2+ players or 1 player who confirmed), auto-start the round!
+        if (result.ok) {
+          const humans = state.seats.filter((s) => s !== null && !s.isBot);
+          const allReady =
+            humans.length > 0 &&
+            humans.every(
+              (s) => s !== null && s.betReady && s.pendingBet >= state.settings.minBet
+            );
+          if (allReady) {
+            for (const seat of state.seats) {
+              if (seat && seat.isBot) {
+                if (seat.chips < state.settings.minBet) {
+                  seat.chips += state.settings.startingChips;
+                }
+                if (seat.pendingBet < state.settings.minBet) {
+                  seat.pendingBet = Math.min(
+                    seat.chips,
+                    Math.max(state.settings.minBet, 50)
+                  );
+                  seat.betReady = true;
+                }
+              }
+            }
+            const started = startRound(state, secrets, {
+              requesterId: body.playerId,
+            });
+            if (started.ok) {
+              resolveBotTurns(state, secrets);
+            }
+          }
+        }
+        break;
+      }
       case "rebuy":
         result = rebuyChips(state, body.playerId, Number(body.amount ?? 1000));
         break;
@@ -113,7 +150,10 @@ export async function POST(
             }
           }
         }
-        result = startRound(state, secrets);
+        result = startRound(state, secrets, {
+          requesterId: body.playerId,
+          force: Boolean(body.force),
+        });
         if (result.ok) {
           resolveBotTurns(state, secrets);
         }

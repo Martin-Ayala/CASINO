@@ -44,6 +44,7 @@ import {
 } from "@/lib/supabase/client";
 import { cn, formatChips } from "@/lib/utils";
 import { Navbar } from "../Navbar";
+import { AnimatedChips } from "./AnimatedChips";
 import { BetChipPile, ChipSelector } from "./ChipStack";
 import { ConfettiBurst } from "./ConfettiBurst";
 import { PlayingCard } from "./PlayingCard";
@@ -114,6 +115,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   );
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [betTarget, setBetTarget] = useState<"main" | "side">("main");
@@ -136,6 +138,28 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     "win" | "blackjack"
   >("win");
   const [winStreaks, setWinStreaks] = useState<Record<string, number>>({});
+  const [splash, setSplash] = useState<{
+    id: number;
+    title: string;
+    subtitle?: string;
+    tone: "gold" | "emerald" | "rose" | "neutral";
+  } | null>(null);
+  const [turnProgress, setTurnProgress] = useState(100);
+
+  const triggerSplash = useCallback(
+    (
+      title: string,
+      subtitle: string | undefined,
+      tone: "gold" | "emerald" | "rose" | "neutral"
+    ) => {
+      const id = Date.now();
+      setSplash({ id, title, subtitle, tone });
+      setTimeout(() => {
+        setSplash((curr) => (curr && curr.id === id ? null : curr));
+      }, 1900);
+    },
+    []
+  );
 
   const channelRef = useRef<ReturnType<
     NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]
@@ -143,6 +167,12 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   const prevPhaseRef = useRef<string | null>(null);
   const prevRoundRef = useRef<number>(0);
   const revealTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const hasLoadedStateRef = useRef(false);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   const clearRevealTimers = useCallback(() => {
     revealTimersRef.current.forEach((t) => clearTimeout(t));
@@ -161,26 +191,52 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     }, 2800);
   }, []);
 
-  const fetchRoom = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/rooms/${normalizedCode}`, {
-        cache: "no-store",
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "No se encontró la sala.");
+  const fetchRoom = useCallback(
+    async (isBackgroundPoll = false) => {
+      if (isBackgroundPoll && busyRef.current) return;
+      try {
+        const res = await fetch(`/api/rooms/${normalizedCode}`, {
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          // Only show full-screen error if we haven't loaded the table yet.
+          // During active play, keep the table visible and silently retry!
+          if (!hasLoadedStateRef.current) {
+            setError(data.error || "No se encontró la sala.");
+          } else {
+            setReconnecting(true);
+          }
+          setLoading(false);
+          return;
+        }
+        hasLoadedStateRef.current = true;
+        setReconnecting(false);
+        setState((prev) => {
+          if (
+            prev &&
+            data.state?.updatedAt &&
+            prev.updatedAt &&
+            data.state.updatedAt < prev.updatedAt
+          ) {
+            return prev;
+          }
+          return data.state;
+        });
+        setStorageMode(data.storageMode || "memory");
+        setError(null);
+      } catch {
+        if (!hasLoadedStateRef.current) {
+          setError("Error de conexión al cargar la mesa.");
+        } else {
+          setReconnecting(true);
+        }
+      } finally {
         setLoading(false);
-        return;
       }
-      setState(data.state);
-      setStorageMode(data.storageMode || "memory");
-      setError(null);
-    } catch {
-      setError("Error de conexión al cargar la mesa.");
-    } finally {
-      setLoading(false);
-    }
-  }, [normalizedCode]);
+    },
+    [normalizedCode]
+  );
 
   useEffect(() => {
     setProfile(loadPlayerProfile());
@@ -196,7 +252,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     prevPhaseRef.current = state.phase;
     prevRoundRef.current = state.roundNumber;
 
-    // 1. Fresh round started -> staggered deal sounds & shoe pulse
+    // 1. Fresh round started -> staggered deal sounds & shoe pulse + splash
     if (
       state.roundNumber > prevRound &&
       (state.phase === "playing" || state.phase === "insurance")
@@ -205,6 +261,11 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       setDealerHoleRevealed(false);
       setVisibleDealerCount(2);
       setSettlementRevealed(false);
+      triggerSplash(
+        "¡APUESTAS CERRADAS!",
+        `Ronda #${state.roundNumber} · Repartiendo cartas`,
+        "gold"
+      );
 
       [0, 180, 360, 540].forEach((delay) => {
         const t = setTimeout(() => {
@@ -270,24 +331,48 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
           return next;
         });
 
-        // Audio + confetti for current player
+        // Audio + confetti + Vegas splash for current player
         if (profile) {
           const mySeat = state.seats.find(
             (s) => s?.playerId === profile.playerId
           );
           if (mySeat && mySeat.hands.length > 0) {
+            const netWin = mySeat.hands.reduce(
+              (acc, h) =>
+                acc +
+                (h.outcome === "win" || h.outcome === "blackjack"
+                  ? h.payout - h.bet
+                  : 0),
+              0
+            );
             if (mySeat.hands.some((h) => h.outcome === "blackjack")) {
               casinoSound.playBlackjack();
               setConfettiIntensity("blackjack");
               setConfettiKey((k) => k + 1);
+              triggerSplash(
+                "¡BLACKJACK 21!",
+                `Pago 3:2 · +${formatChips(netWin)}`,
+                "gold"
+              );
             } else if (mySeat.hands.some((h) => h.outcome === "win")) {
               casinoSound.playWin();
               setConfettiIntensity("win");
               setConfettiKey((k) => k + 1);
+              triggerSplash(
+                state.dealerBust ? "¡CRUPIER SE PASÓ!" : "¡GANASTE!",
+                `+${formatChips(netWin)} en fichas`,
+                "emerald"
+              );
             } else if (mySeat.hands.some((h) => h.outcome === "push")) {
               casinoSound.playPush();
+              triggerSplash("EMPATE (PUSH)", "Recuperas tu apuesta", "neutral");
             } else {
               casinoSound.playBust();
+              triggerSplash(
+                state.dealerBlackjack ? "BLACKJACK DE LA CASA" : "SUERTE EN LA PRÓXIMA",
+                undefined,
+                "rose"
+              );
             }
           }
         }
@@ -303,7 +388,29 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       setVisibleDealerCount(2);
       setSettlementRevealed(false);
     }
-  }, [state, profile, clearRevealTimers, pulseShoe]);
+  }, [state, profile, clearRevealTimers, pulseShoe, triggerSplash]);
+
+  // Live 25s visual turn countdown bar on active seat
+  useEffect(() => {
+    if (
+      !state ||
+      (state.phase !== "playing" && state.phase !== "insurance") ||
+      !state.turnStartedAt
+    ) {
+      setTurnProgress(100);
+      return;
+    }
+    const TURN_MS = 25000;
+    const startMs = new Date(state.turnStartedAt).getTime();
+    const tick = () => {
+      const elapsed = Date.now() - startMs;
+      const pct = Math.max(0, Math.min(100, 100 - (elapsed / TURN_MS) * 100));
+      setTurnProgress(pct);
+    };
+    tick();
+    const id = setInterval(tick, 200);
+    return () => clearInterval(id);
+  }, [state]);
 
   // Supabase Realtime (postgres_changes + presence + emote broadcast) OR polling fallback
   useEffect(() => {
@@ -372,7 +479,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
     // Local memory mode fallback: poll every 1.2s so multiple local tabs stay synced
     const timer = setInterval(() => {
-      fetchRoom();
+      fetchRoom(true);
     }, 1200);
     return () => clearInterval(timer);
   }, [normalizedCode, profile, storageMode, fetchRoom]);
@@ -439,7 +546,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   const sendGameAction = useCallback(
     async (
       action: BlackjackActionType,
-      extra?: { amount?: number; isSideBet?: boolean }
+      extra?: { amount?: number; isSideBet?: boolean; force?: boolean }
     ) => {
       if (!profile) return;
       setBusy(true);
@@ -568,7 +675,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     );
   }
 
-  if (error || !state) {
+  if (!state) {
     return (
       <div className="min-h-screen bg-[#070b0a]">
         <Navbar onProfileChange={setProfile} />
@@ -595,9 +702,21 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   }
 
   const seatedPlayers = state.seats.filter((s): s is PlayerSeat => s !== null);
-  const canStartRound =
+  const seatedHumans = seatedPlayers.filter((s) => !s.isBot);
+  const isMultiplayerTable = seatedHumans.length > 1;
+  const isHost = profile?.playerId === state.hostId;
+  const waitingHumans = seatedHumans.filter(
+    (s) => !s.betReady || s.pendingBet < state.settings.minBet
+  );
+  const canStartSolo =
     state.phase === "betting" &&
-    seatedPlayers.some((s) => !s.isBot && s.pendingBet >= state.settings.minBet);
+    !isMultiplayerTable &&
+    seatedHumans.some((s) => s.pendingBet >= state.settings.minBet);
+  const canForceStart =
+    state.phase === "betting" &&
+    isMultiplayerTable &&
+    isHost &&
+    seatedHumans.some((s) => s.pendingBet >= state.settings.minBet);
 
   const availableChipsForBet = mySeat
     ? mySeat.chips - mySeat.pendingBet - mySeat.pendingSideBet
@@ -711,7 +830,13 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               ) : (
                 <WifiOff className="h-3.5 w-3.5" />
               )}
-              <span>{realtimeConnected ? "Realtime" : "Modo Local"}</span>
+              <span>
+                {reconnecting
+                  ? "Reconectando..."
+                  : realtimeConnected
+                  ? "Realtime"
+                  : "Modo Local"}
+              </span>
               <span className="ml-0.5 flex items-center gap-0.5 text-zinc-300">
                 <Users className="h-3 w-3" />
                 {onlineCount}
@@ -768,11 +893,59 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       {/* Main Casino Felt Area */}
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-between gap-4 px-3 py-4 sm:px-6">
         <div className="casino-felt relative flex flex-1 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-[#3a2818] px-4 py-6 sm:rounded-[3rem] sm:px-8 sm:py-8">
+          {/* Dynamic Ambient Casino Spotlight */}
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-0 transition-opacity duration-700",
+              isMyTurn
+                ? "bg-[radial-gradient(ellipse_at_50%_65%,rgba(251,191,36,0.16),transparent_65%)] opacity-100"
+                : splash?.tone === "gold"
+                ? "bg-[radial-gradient(ellipse_at_50%_45%,rgba(251,191,36,0.26),transparent_65%)] opacity-100"
+                : splash?.tone === "emerald"
+                ? "bg-[radial-gradient(ellipse_at_50%_45%,rgba(16,185,129,0.22),transparent_65%)] opacity-100"
+                : splash?.tone === "rose"
+                ? "bg-[radial-gradient(ellipse_at_50%_45%,rgba(244,63,94,0.18),transparent_65%)] opacity-100"
+                : "opacity-0"
+            )}
+          />
+
           {/* Confetti celebration overlay */}
           <ConfettiBurst
             triggerKey={confettiKey}
             intensity={confettiIntensity}
           />
+
+          {/* Cinematic Vegas Center Splash Banner */}
+          {splash && (
+            <div
+              key={splash.id}
+              className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center px-4"
+            >
+              <div
+                className={cn(
+                  "animate-splash-sweep relative overflow-hidden rounded-2xl border px-7 py-4 text-center shadow-2xl backdrop-blur-md",
+                  splash.tone === "gold" &&
+                    "border-amber-300/70 bg-gradient-to-r from-amber-950/90 via-zinc-950/95 to-amber-950/90 text-amber-200 shadow-amber-500/30",
+                  splash.tone === "emerald" &&
+                    "border-emerald-400/70 bg-gradient-to-r from-emerald-950/90 via-zinc-950/95 to-emerald-950/90 text-emerald-200 shadow-emerald-500/30",
+                  splash.tone === "rose" &&
+                    "border-rose-400/60 bg-gradient-to-r from-rose-950/90 via-zinc-950/95 to-rose-950/90 text-rose-200 shadow-rose-500/25",
+                  splash.tone === "neutral" &&
+                    "border-white/25 bg-zinc-950/90 text-zinc-100"
+                )}
+              >
+                <div className="animate-light-sweep pointer-events-none absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
+                <p className="font-display text-2xl font-extrabold tracking-wider sm:text-3xl">
+                  {splash.title}
+                </p>
+                {splash.subtitle && (
+                  <p className="mt-1 text-xs font-semibold uppercase tracking-[0.2em] opacity-90">
+                    {splash.subtitle}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Subtle Gold Rail Accent */}
           <div className="pointer-events-none absolute inset-2 rounded-[1.6rem] border border-amber-300/15 sm:inset-3 sm:rounded-[2.4rem]" />
@@ -992,9 +1165,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px]">
-                          <span className="font-mono font-bold text-amber-300">
-                            {formatChips(seat.chips)}
-                          </span>
+                          <AnimatedChips value={seat.chips} />
                           {seat.sessionNet !== 0 && (
                             <span
                               className={cn(
@@ -1051,6 +1222,18 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                         {seat.pendingSideBet > 0 && (
                           <span className="animate-chip-drop rounded-full border border-purple-400/40 bg-purple-500/20 px-2 py-0.5 text-[10px] font-bold text-purple-200">
                             Pairs {formatChips(seat.pendingSideBet)}
+                          </span>
+                        )}
+                        {state.phase === "betting" && !seat.isBot && (
+                          <span
+                            className={cn(
+                              "mt-0.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wide",
+                              seat.betReady
+                                ? "border border-emerald-400/40 bg-emerald-500/20 text-emerald-300"
+                                : "border border-amber-400/25 bg-amber-400/10 text-amber-200/80"
+                            )}
+                          >
+                            {seat.betReady ? "✓ Listo" : "⏳ Apostando..."}
                           </span>
                         )}
                       </div>
@@ -1147,14 +1330,29 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                     )}
                   </div>
 
-                  {/* Turn indicator footer */}
+                  {/* Turn indicator footer + live 25s countdown bar */}
                   {isActiveSeat && (
-                    <div className="rounded-lg bg-amber-400/20 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                      {state.phase === "insurance"
-                        ? "Decidiendo Seguro..."
-                        : isMine
-                        ? "¡Es tu turno!"
-                        : "Jugando..."}
+                    <div className="space-y-1">
+                      <div className="rounded-lg bg-amber-400/20 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                        {state.phase === "insurance"
+                          ? "Decidiendo Seguro..."
+                          : isMine
+                          ? "¡Es tu turno!"
+                          : "Jugando..."}
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          style={{ width: `${turnProgress}%` }}
+                          className={cn(
+                            "h-full rounded-full transition-all duration-200",
+                            turnProgress < 25
+                              ? "bg-rose-500"
+                              : turnProgress < 50
+                              ? "bg-amber-400"
+                              : "bg-emerald-400"
+                          )}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1315,14 +1513,58 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={busy || !canStartRound}
-                        onClick={() => sendGameAction("start_round")}
-                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:scale-[1.02] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Repartir Ronda
-                      </button>
+                      {/* Fair multiplayer ready-check vs solo instant deal */}
+                      {isMultiplayerTable ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              busy ||
+                              (!mySeat.betReady &&
+                                mySeat.pendingBet < state.settings.minBet)
+                            }
+                            onClick={() => sendGameAction("toggle_ready")}
+                            className={cn(
+                              "inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-extrabold shadow-lg transition hover:scale-[1.02] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
+                              mySeat.betReady
+                                ? "border border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
+                                : "bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 text-zinc-950 shadow-amber-500/25 hover:brightness-110"
+                            )}
+                          >
+                            <Check className="h-4 w-4" />
+                            {mySeat.betReady
+                              ? "Listo (Editar apuesta)"
+                              : "Confirmar Apuesta"}
+                          </button>
+
+                          {canForceStart && waitingHumans.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                sendGameAction("start_round", { force: true })
+                              }
+                              title={`Esperando a: ${waitingHumans
+                                .map((w) => w.name)
+                                .join(", ")}`}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3.5 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-400/20 disabled:opacity-40"
+                            >
+                              <Crown className="h-3.5 w-3.5 text-amber-400" />
+                              Iniciar sin {waitingHumans.length}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy || !canStartSolo}
+                          onClick={() => sendGameAction("start_round")}
+                          className="relative inline-flex items-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:scale-[1.02] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <span className="animate-light-sweep pointer-events-none absolute inset-y-0 w-16 bg-gradient-to-r from-transparent via-white/35 to-transparent" />
+                          Repartir Ronda
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

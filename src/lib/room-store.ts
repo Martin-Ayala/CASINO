@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type {
   BlackjackPublicState,
   BlackjackServerSecrets,
@@ -16,15 +19,53 @@ export interface StoredRoomRecord {
   updatedAt: string;
 }
 
-// In-memory fallback for local development when Supabase keys are not yet configured.
-// Uses globalThis so Next.js HMR preserves active dev rooms.
+// Local dev fallback when Supabase keys are not yet configured.
+// Persists both in globalThis AND a temp JSON file so Next.js HMR / multiple workers share rooms reliably.
+const LOCAL_STORE_FILE = path.join(os.tmpdir(), "casino-royale-rooms-v1.json");
+
 const globalStore = globalThis as unknown as {
   __casinoMemoryRooms?: Map<string, StoredRoomRecord>;
 };
 
-function getMemoryStore(): Map<string, StoredRoomRecord> {
+function readDiskRooms(): Map<string, StoredRoomRecord> {
+  const map = new Map<string, StoredRoomRecord>();
+  try {
+    if (fs.existsSync(LOCAL_STORE_FILE)) {
+      const raw = fs.readFileSync(LOCAL_STORE_FILE, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, StoredRoomRecord>;
+      for (const [k, v] of Object.entries(parsed)) {
+        map.set(k.toUpperCase(), v);
+      }
+    }
+  } catch {
+    // Ignore disk errors in restricted serverless environments
+  }
+  return map;
+}
+
+function writeDiskRooms(map: Map<string, StoredRoomRecord>): void {
+  try {
+    const obj: Record<string, StoredRoomRecord> = {};
+    for (const [k, v] of map.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(LOCAL_STORE_FILE, JSON.stringify(obj), "utf8");
+  } catch {
+    // Ignore disk errors in restricted serverless environments
+  }
+}
+
+function getMemoryStore(syncFromDisk = false): Map<string, StoredRoomRecord> {
   if (!globalStore.__casinoMemoryRooms) {
-    globalStore.__casinoMemoryRooms = new Map();
+    globalStore.__casinoMemoryRooms = readDiskRooms();
+  } else if (syncFromDisk) {
+    const disk = readDiskRooms();
+    for (const [k, v] of disk.entries()) {
+      const existing = globalStore.__casinoMemoryRooms.get(k);
+      if (!existing || v.updatedAt > existing.updatedAt) {
+        globalStore.__casinoMemoryRooms.set(k, v);
+      }
+    }
   }
   return globalStore.__casinoMemoryRooms;
 }
@@ -47,7 +88,9 @@ export async function createStoredRoom(
       code: normalizedCode,
       updatedAt: new Date().toISOString(),
     };
-    getMemoryStore().set(normalizedCode, full);
+    const store = getMemoryStore(true);
+    store.set(normalizedCode, full);
+    writeDiskRooms(store);
     return full;
   }
 
@@ -101,7 +144,7 @@ export async function getStoredRoomByCode(
   const normalizedCode = code.trim().toUpperCase();
 
   if (!supabase) {
-    return getMemoryStore().get(normalizedCode) ?? null;
+    return getMemoryStore(true).get(normalizedCode) ?? null;
   }
 
   const { data: roomRow, error: roomErr } = await supabase
@@ -144,7 +187,9 @@ export async function updateStoredRoom(
       ...record,
       updatedAt: new Date().toISOString(),
     };
-    getMemoryStore().set(normalizedCode, updated);
+    const store = getMemoryStore(true);
+    store.set(normalizedCode, updated);
+    writeDiskRooms(store);
     return updated;
   }
 
@@ -192,7 +237,7 @@ export async function listOpenRooms(): Promise<
   const supabase = getSupabaseAdminClient();
 
   if (!supabase) {
-    return Array.from(getMemoryStore().values())
+    return Array.from(getMemoryStore(true).values())
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 12)
       .map((r) => ({

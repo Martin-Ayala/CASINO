@@ -180,6 +180,7 @@ export function createInitialRoomState(params: {
     dealerBust: false,
     seats: Array.from({ length: settings.maxSeats }, () => null),
     activeSeatIndex: null,
+    turnStartedAt: null,
     shoeRemaining: shoe.length,
     shoeTotal: settings.deckCount * 52,
     lastMessage: "Mesa abierta. Toma un asiento y coloca tus fichas.",
@@ -335,7 +336,33 @@ export function placeBet(
     seat.pendingBet += amount;
   }
 
-  seat.betReady = seat.pendingBet >= state.settings.minBet;
+  // Placing/editing chips resets ready confirmation so nobody gets rushed mid-bet
+  seat.betReady = false;
+  state.updatedAt = new Date().toISOString();
+  return { ok: true };
+}
+
+export function toggleBetReady(
+  state: BlackjackPublicState,
+  playerId: string
+): { ok: boolean; error?: string } {
+  if (state.phase !== "betting") {
+    return { ok: false, error: "Solo puedes confirmar apuesta antes de repartir." };
+  }
+  const seat = state.seats.find((s) => s && s.playerId === playerId);
+  if (!seat) return { ok: false, error: "Debes sentarte primero." };
+
+  if (!seat.betReady && seat.pendingBet < state.settings.minBet) {
+    return {
+      ok: false,
+      error: `Coloca al menos $${state.settings.minBet} antes de confirmar.`,
+    };
+  }
+
+  seat.betReady = !seat.betReady;
+  state.lastMessage = seat.betReady
+    ? `${seat.name} confirmó su apuesta (${seat.pendingBet}$).`
+    : `${seat.name} está ajustando su apuesta.`;
   state.updatedAt = new Date().toISOString();
   return { ok: true };
 }
@@ -392,10 +419,36 @@ function findNextPlayableSeat(
 
 export function startRound(
   state: BlackjackPublicState,
-  secrets: BlackjackServerSecrets
+  secrets: BlackjackServerSecrets,
+  options?: { requesterId?: string; force?: boolean }
 ): { ok: boolean; error?: string } {
   if (state.phase !== "betting") {
     return { ok: false, error: "Ya hay una ronda en progreso." };
+  }
+
+  const seatedHumans = state.seats.filter(
+    (s): s is PlayerSeat => s !== null && !s.isBot
+  );
+
+  // When 2+ friends are seated, wait until everyone confirms their bet unless the Host forces start
+  if (seatedHumans.length > 1 && !options?.force) {
+    const waiting = seatedHumans.filter(
+      (s) => s.pendingBet < state.settings.minBet || !s.betReady
+    );
+    if (waiting.length > 0) {
+      const names = waiting.map((w) => w.name).join(", ");
+      return {
+        ok: false,
+        error: `Esperando apuesta confirmada de: ${names}.`,
+      };
+    }
+  }
+
+  if (options?.force && options.requesterId !== state.hostId) {
+    return {
+      ok: false,
+      error: "Solo el anfitrión de la mesa puede forzar el inicio.",
+    };
   }
 
   const bettingSeats = state.seats.filter(
@@ -511,6 +564,7 @@ export function startRound(
     if (anyCanInsure) {
       state.phase = "insurance";
       state.activeSeatIndex = bettingSeats[0].seatIndex;
+      state.turnStartedAt = new Date().toISOString();
       state.lastMessage =
         "El crupier muestra un As. ¿Deseas tomar Seguro (paga 2:1)?";
       state.updatedAt = new Date().toISOString();
@@ -533,6 +587,7 @@ export function startRound(
 
   state.phase = "playing";
   state.activeSeatIndex = nextSeat;
+  state.turnStartedAt = new Date().toISOString();
   const activeName = state.seats[nextSeat]!.name;
   state.lastMessage =
     sideBetWinners.length > 0
@@ -640,6 +695,7 @@ function advanceTurn(
   const nextSeat = findNextPlayableSeat(state, state.activeSeatIndex + 1);
   if (nextSeat !== null) {
     state.activeSeatIndex = nextSeat;
+    state.turnStartedAt = new Date().toISOString();
     state.lastMessage = `Turno de ${state.seats[nextSeat]!.name}.`;
     state.updatedAt = new Date().toISOString();
     return;
@@ -889,6 +945,7 @@ export function resetForNextRound(state: BlackjackPublicState): {
   state.dealerBlackjack = false;
   state.dealerBust = false;
   state.activeSeatIndex = null;
+  state.turnStartedAt = null;
 
   for (const seat of state.seats) {
     if (!seat) continue;
@@ -899,7 +956,8 @@ export function resetForNextRound(state: BlackjackPublicState): {
       seat.pendingBet = 0;
     }
     seat.pendingSideBet = 0;
-    seat.betReady = seat.pendingBet >= state.settings.minBet;
+    // Require explicit confirmation each round so nobody misses out on adjusting their bet
+    seat.betReady = false;
   }
 
   state.lastMessage = "Nueva ronda abierta. Ajusta tu apuesta y presiona Repartir.";

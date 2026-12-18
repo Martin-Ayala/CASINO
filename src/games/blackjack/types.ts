@@ -108,6 +108,7 @@ export interface BlackjackPublicState {
   dealerBust: boolean;
   seats: (PlayerSeat | null)[];
   activeSeatIndex: number | null;
+  turnStartedAt: string | null;
   shoeRemaining: number;
   shoeTotal: number;
   lastMessage: string;
