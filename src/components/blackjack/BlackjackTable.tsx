@@ -9,7 +9,9 @@ import {
   Coins,
   Copy,
   Crown,
+  Flame,
   Info,
+  Lightbulb,
   LogOut,
   Plus,
   RefreshCw,
@@ -21,6 +23,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { decideBotAction } from "@/games/blackjack/bot";
 import {
   canDoubleHand,
   canSplitHand,
@@ -41,10 +44,26 @@ import {
 } from "@/lib/supabase/client";
 import { cn, formatChips } from "@/lib/utils";
 import { Navbar } from "../Navbar";
-import { ChipSelector } from "./ChipStack";
+import { BetChipPile, ChipSelector } from "./ChipStack";
+import { ConfettiBurst } from "./ConfettiBurst";
 import { PlayingCard } from "./PlayingCard";
+import { ShoeIndicator } from "./ShoeIndicator";
 
-const QUICK_EMOTES = ["🔥", "🤑", "🍀", "😱", "💀", "👏"];
+const QUICK_TAUNTS: Array<{ emoji: string; text?: string; label: string }> = [
+  { emoji: "🔥", text: "¡All in!", label: "🔥 All in" },
+  { emoji: "🤑", text: "¡Dobla!", label: "🤑 Dobla" },
+  { emoji: "🍀", text: "Suerte", label: "🍀 Suerte" },
+  { emoji: "💀", text: "¡No te pases!", label: "💀 Cuidado" },
+  { emoji: "👑", text: "¡21!", label: "👑 21" },
+  { emoji: "👏", text: "¡Buena!", label: "👏 Buena" },
+];
+
+const STRATEGY_LABEL: Record<string, string> = {
+  hit: "Pedir carta (H)",
+  stand: "Plantarse (S)",
+  double: "Doblar apuesta (D)",
+  split: "Dividir par (P)",
+};
 
 interface BlackjackTableProps {
   roomCode: string;
@@ -59,12 +78,12 @@ function outcomeBadge(hand: BlackjackHand): {
       return {
         label: `BLACKJACK +${formatChips(hand.payout - hand.bet)}`,
         className:
-          "bg-gradient-to-r from-amber-300 to-yellow-500 text-zinc-950 shadow-lg shadow-amber-400/30",
+          "animate-gold-shimmer bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 text-zinc-950 shadow-lg shadow-amber-400/40",
       };
     case "win":
       return {
         label: `GANASTE +${formatChips(hand.payout - hand.bet)}`,
-        className: "bg-emerald-500 text-zinc-950",
+        className: "bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/30",
       };
     case "push":
       return {
@@ -104,12 +123,36 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [showCoachHint, setShowCoachHint] = useState(false);
   const [emotes, setEmotes] = useState<TableEmoteEvent[]>([]);
+
+  // Animation & choreography state
+  const [isShoePulsing, setIsShoePulsing] = useState(false);
+  const [dealerHoleRevealed, setDealerHoleRevealed] = useState(true);
+  const [visibleDealerCount, setVisibleDealerCount] = useState(2);
+  const [settlementRevealed, setSettlementRevealed] = useState(true);
+  const [confettiKey, setConfettiKey] = useState(0);
+  const [confettiIntensity, setConfettiIntensity] = useState<
+    "win" | "blackjack"
+  >("win");
+  const [winStreaks, setWinStreaks] = useState<Record<string, number>>({});
 
   const channelRef = useRef<ReturnType<
     NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]
   > | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
+  const prevRoundRef = useRef<number>(0);
+  const revealTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearRevealTimers = useCallback(() => {
+    revealTimersRef.current.forEach((t) => clearTimeout(t));
+    revealTimersRef.current = [];
+  }, []);
+
+  const pulseShoe = useCallback(() => {
+    setIsShoePulsing(true);
+    setTimeout(() => setIsShoePulsing(false), 260);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -142,30 +185,125 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   useEffect(() => {
     setProfile(loadPlayerProfile());
     fetchRoom();
-  }, [fetchRoom]);
+    return () => clearRevealTimers();
+  }, [fetchRoom, clearRevealTimers]);
 
-  // Trigger audio cues on phase changes
+  // Dramatic staged choreography when rounds deal or settle!
   useEffect(() => {
-    if (!state || !profile) return;
-    const prev = prevPhaseRef.current;
+    if (!state) return;
+    const prevPhase = prevPhaseRef.current;
+    const prevRound = prevRoundRef.current;
     prevPhaseRef.current = state.phase;
-    if (!prev || prev === state.phase) return;
+    prevRoundRef.current = state.roundNumber;
 
-    if (state.phase === "playing" || state.phase === "insurance") {
-      casinoSound.playCard();
-    } else if (state.phase === "settlement") {
-      const mySeat = state.seats.find((s) => s?.playerId === profile.playerId);
-      if (mySeat) {
-        if (mySeat.hands.some((h) => h.outcome === "blackjack")) {
-          casinoSound.playBlackjack();
-        } else if (mySeat.hands.some((h) => h.outcome === "win")) {
-          casinoSound.playWin();
-        } else if (mySeat.hands.some((h) => h.outcome === "bust")) {
-          casinoSound.playBust();
-        }
-      }
+    // 1. Fresh round started -> staggered deal sounds & shoe pulse
+    if (
+      state.roundNumber > prevRound &&
+      (state.phase === "playing" || state.phase === "insurance")
+    ) {
+      clearRevealTimers();
+      setDealerHoleRevealed(false);
+      setVisibleDealerCount(2);
+      setSettlementRevealed(false);
+
+      [0, 180, 360, 540].forEach((delay) => {
+        const t = setTimeout(() => {
+          pulseShoe();
+          casinoSound.playCard();
+        }, delay);
+        revealTimersRef.current.push(t);
+      });
+      return;
     }
-  }, [state, profile]);
+
+    // 2. Entered settlement -> dramatic hole-card 3D flip + staggered dealer draws!
+    if (state.phase === "settlement" && prevPhase !== "settlement") {
+      clearRevealTimers();
+      const totalDealerCards = state.dealerCards.length;
+
+      // Start with hole card still face-down and only first 2 cards visible
+      setDealerHoleRevealed(false);
+      setVisibleDealerCount(Math.min(2, totalDealerCards));
+      setSettlementRevealed(false);
+
+      // Step A: Flip dealer hole card after 420ms suspense
+      const tFlip = setTimeout(() => {
+        setDealerHoleRevealed(true);
+        casinoSound.playCardFlip();
+      }, 420);
+      revealTimersRef.current.push(tFlip);
+
+      // Step B: Reveal each extra drawn dealer card one by one every 620ms
+      let currentDelay = 420;
+      for (let idx = 2; idx < totalDealerCards; idx++) {
+        currentDelay += 620;
+        const nextCount = idx + 1;
+        const tDraw = setTimeout(() => {
+          setVisibleDealerCount(nextCount);
+          pulseShoe();
+          casinoSound.playCard();
+        }, currentDelay);
+        revealTimersRef.current.push(tDraw);
+      }
+
+      // Step C: Reveal final win/lose/blackjack badges + confetti + sounds
+      const tSettle = setTimeout(() => {
+        setSettlementRevealed(true);
+
+        // Update session win streaks
+        setWinStreaks((prev) => {
+          const next = { ...prev };
+          for (const s of state.seats) {
+            if (!s || s.hands.length === 0) continue;
+            const wonAny = s.hands.some(
+              (h) => h.outcome === "win" || h.outcome === "blackjack"
+            );
+            const lostAll = s.hands.every(
+              (h) => h.outcome === "lose" || h.outcome === "bust"
+            );
+            if (wonAny) {
+              next[s.playerId] = (next[s.playerId] || 0) + 1;
+            } else if (lostAll) {
+              next[s.playerId] = 0;
+            }
+          }
+          return next;
+        });
+
+        // Audio + confetti for current player
+        if (profile) {
+          const mySeat = state.seats.find(
+            (s) => s?.playerId === profile.playerId
+          );
+          if (mySeat && mySeat.hands.length > 0) {
+            if (mySeat.hands.some((h) => h.outcome === "blackjack")) {
+              casinoSound.playBlackjack();
+              setConfettiIntensity("blackjack");
+              setConfettiKey((k) => k + 1);
+            } else if (mySeat.hands.some((h) => h.outcome === "win")) {
+              casinoSound.playWin();
+              setConfettiIntensity("win");
+              setConfettiKey((k) => k + 1);
+            } else if (mySeat.hands.some((h) => h.outcome === "push")) {
+              casinoSound.playPush();
+            } else {
+              casinoSound.playBust();
+            }
+          }
+        }
+      }, currentDelay + 480);
+      revealTimersRef.current.push(tSettle);
+      return;
+    }
+
+    // 3. Returned to betting -> reset reveal state cleanly
+    if (state.phase === "betting" && prevPhase !== "betting") {
+      clearRevealTimers();
+      setDealerHoleRevealed(false);
+      setVisibleDealerCount(2);
+      setSettlementRevealed(false);
+    }
+  }, [state, profile, clearRevealTimers, pulseShoe]);
 
   // Supabase Realtime (postgres_changes + presence + emote broadcast) OR polling fallback
   useEffect(() => {
@@ -201,10 +339,11 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
         )
         .on("broadcast", { event: "emote" }, ({ payload }) => {
           const ev = payload as TableEmoteEvent;
+          casinoSound.playEmote();
           setEmotes((prev) => [...prev.slice(-10), ev]);
           setTimeout(() => {
             setEmotes((prev) => prev.filter((e) => e.id !== ev.id));
-          }, 2400);
+          }, 2700);
         })
         .on("presence", { event: "sync" }, () => {
           const presenceState = channel.presenceState();
@@ -255,6 +394,21 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     if (!mySeat) return null;
     return mySeat.hands[mySeat.activeHandIndex] || null;
   }, [mySeat]);
+
+  const coachSuggestion = useMemo(() => {
+    if (
+      !showCoachHint ||
+      !isMyTurn ||
+      !state ||
+      state.phase !== "playing" ||
+      !mySeat ||
+      !myActiveHand
+    ) {
+      return null;
+    }
+    const move = decideBotAction(myActiveHand, mySeat, state.dealerCards[0]);
+    return STRATEGY_LABEL[move] || null;
+  }, [showCoachHint, isMyTurn, state, mySeat, myActiveHand]);
 
   const sendSeatRequest = async (payload: Record<string, unknown>) => {
     if (!profile) return;
@@ -307,13 +461,14 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
         setState(data.state);
         if (action === "place_bet") casinoSound.playChip();
         if (action === "hit" || action === "double" || action === "split") {
+          pulseShoe();
           casinoSound.playCard();
         }
       } finally {
         setBusy(false);
       }
     },
-    [normalizedCode, profile, showToast]
+    [normalizedCode, profile, showToast, pulseShoe]
   );
 
   // Keyboard shortcuts during player's turn (H = Hit, S = Stand, D = Double, P = Split)
@@ -329,10 +484,20 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       const key = e.key.toLowerCase();
       if (key === "h") sendGameAction("hit");
       if (key === "s") sendGameAction("stand");
-      if (key === "d" && myActiveHand && mySeat && canDoubleHand(myActiveHand, mySeat)) {
+      if (
+        key === "d" &&
+        myActiveHand &&
+        mySeat &&
+        canDoubleHand(myActiveHand, mySeat)
+      ) {
         sendGameAction("double");
       }
-      if (key === "p" && myActiveHand && mySeat && canSplitHand(myActiveHand, mySeat)) {
+      if (
+        key === "p" &&
+        myActiveHand &&
+        mySeat &&
+        canSplitHand(myActiveHand, mySeat)
+      ) {
         sendGameAction("split");
       }
     };
@@ -340,7 +505,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isMyTurn, state, busy, myActiveHand, mySeat, sendGameAction]);
 
-  const sendEmote = (emoji: string) => {
+  const sendTaunt = (emoji: string, text?: string) => {
     if (!profile) return;
     const ev: TableEmoteEvent = {
       id: `em_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -348,6 +513,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       playerName: profile.name,
       seatIndex: mySeat ? mySeat.seatIndex : null,
       emoji,
+      text,
       timestamp: Date.now(),
     };
     if (channelRef.current) {
@@ -357,10 +523,11 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
         payload: ev,
       });
     } else {
+      casinoSound.playEmote();
       setEmotes((prev) => [...prev.slice(-10), ev]);
       setTimeout(() => {
         setEmotes((prev) => prev.filter((e) => e.id !== ev.id));
-      }, 2400);
+      }, 2700);
     }
   };
 
@@ -430,15 +597,39 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   const seatedPlayers = state.seats.filter((s): s is PlayerSeat => s !== null);
   const canStartRound =
     state.phase === "betting" &&
-    seatedPlayers.some(
-      (s) => s.pendingBet >= state.settings.minBet || s.isBot
-    ) &&
     seatedPlayers.some((s) => !s.isBot && s.pendingBet >= state.settings.minBet);
 
-  const shoePercent = Math.round((state.shoeRemaining / state.shoeTotal) * 100);
   const availableChipsForBet = mySeat
     ? mySeat.chips - mySeat.pendingBet - mySeat.pendingSideBet
     : 0;
+
+  // Compute staged dealer display so dealer reveals cards dramatically!
+  const displayedDealerCards =
+    state.phase === "settlement"
+      ? state.dealerCards.slice(0, visibleDealerCount)
+      : state.dealerCards;
+
+  const displayedDealerEval = evaluateCards(
+    displayedDealerCards.map((c, idx) => ({
+      ...c,
+      faceUp:
+        state.phase === "settlement"
+          ? idx === 1
+            ? dealerHoleRevealed
+            : true
+          : c.faceUp,
+    })),
+    { onlyFaceUp: true }
+  );
+
+  const isAnimatingDealer =
+    state.phase === "settlement" && !settlementRevealed;
+
+  const displayedStatusText = isAnimatingDealer
+    ? !dealerHoleRevealed
+      ? "El crupier revela su carta oculta..."
+      : "El crupier está pidiendo carta..."
+    : state.lastMessage;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#070b0a]">
@@ -478,13 +669,27 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                   Apuesta {formatChips(state.settings.minBet)} –{" "}
                   {formatChips(state.settings.maxBet)}
                 </span>
-                <span>•</span>
-                <span>Zapato: {shoePercent}%</span>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Strategy Coach Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowCoachHint((v) => !v)}
+              title="Activar sugerencias de estrategia básica en tu turno"
+              className={cn(
+                "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition",
+                showCoachHint
+                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
+                  : "border-white/10 bg-white/5 text-zinc-300 hover:border-amber-400/30"
+              )}
+            >
+              <Lightbulb className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Guía</span>
+            </button>
+
             {/* Sync Status Pill */}
             <div
               title={
@@ -506,9 +711,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               ) : (
                 <WifiOff className="h-3.5 w-3.5" />
               )}
-              <span>
-                {realtimeConnected ? "Realtime" : "Modo Local"}
-              </span>
+              <span>{realtimeConnected ? "Realtime" : "Modo Local"}</span>
               <span className="ml-0.5 flex items-center gap-0.5 text-zinc-300">
                 <Users className="h-3 w-3" />
                 {onlineCount}
@@ -538,7 +741,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              Invitar amigos
+              Invitar
             </button>
 
             <button
@@ -565,51 +768,75 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       {/* Main Casino Felt Area */}
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-between gap-4 px-3 py-4 sm:px-6">
         <div className="casino-felt relative flex flex-1 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-[#3a2818] px-4 py-6 sm:rounded-[3rem] sm:px-8 sm:py-8">
+          {/* Confetti celebration overlay */}
+          <ConfettiBurst
+            triggerKey={confettiKey}
+            intensity={confettiIntensity}
+          />
+
           {/* Subtle Gold Rail Accent */}
           <div className="pointer-events-none absolute inset-2 rounded-[1.6rem] border border-amber-300/15 sm:inset-3 sm:rounded-[2.4rem]" />
 
+          {/* Visual 6-Deck Shoe in Top-Right */}
+          <div className="absolute right-5 top-5 z-20 sm:right-7 sm:top-6">
+            <ShoeIndicator
+              remaining={state.shoeRemaining}
+              total={state.shoeTotal}
+              dealing={isShoePulsing}
+            />
+          </div>
+
           {/* Dealer Section */}
           <div className="relative z-10 flex flex-col items-center">
-            <div className="mb-2 flex items-center gap-2 rounded-full border border-amber-300/25 bg-black/45 px-4 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-amber-200/90">
+            <div className="mb-2 flex items-center gap-2 rounded-full border border-amber-300/25 bg-black/50 px-4 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-amber-200/90 backdrop-blur-sm">
               <span>Crupier</span>
-              {state.dealerCards.length > 0 && (
+              {displayedDealerCards.length > 0 && (
                 <span
                   className={cn(
-                    "ml-1 rounded-full px-2 py-0.5 font-mono text-xs font-extrabold",
-                    state.dealerBust
+                    "ml-1 rounded-full px-2 py-0.5 font-mono text-xs font-extrabold transition-colors",
+                    settlementRevealed && state.dealerBust
                       ? "bg-rose-500 text-white"
-                      : state.dealerBlackjack
+                      : settlementRevealed && state.dealerBlackjack
                       ? "bg-amber-400 text-zinc-950"
                       : "bg-emerald-500/25 text-emerald-200"
                   )}
                 >
-                  {state.dealerValue}
-                  {state.dealerSoft && state.dealerValue < 21 ? " (S)" : ""}
+                  {displayedDealerEval.total}
+                  {displayedDealerEval.isSoft && displayedDealerEval.total < 21
+                    ? " (S)"
+                    : ""}
                 </span>
               )}
             </div>
 
-            <div className="flex min-h-[112px] items-center justify-center">
-              {state.dealerCards.length === 0 ? (
-                <div className="flex h-[100px] w-[72px] items-center justify-center rounded-xl border border-dashed border-amber-300/25 bg-black/15 text-xs text-amber-200/40">
+            <div className="flex min-h-[116px] items-center justify-center">
+              {displayedDealerCards.length === 0 ? (
+                <div className="flex h-[104px] w-[74px] items-center justify-center rounded-xl border border-dashed border-amber-300/25 bg-black/15 text-xs text-amber-200/40">
                   Mazo
                 </div>
               ) : (
                 <div className="flex items-center">
-                  {state.dealerCards.map((card, i) => (
-                    <PlayingCard
-                      key={card.id}
-                      card={card}
-                      index={i}
-                      highlight={
-                        state.dealerBlackjack
-                          ? "blackjack"
-                          : state.dealerBust
-                          ? "bust"
-                          : "none"
-                      }
-                    />
-                  ))}
+                  {displayedDealerCards.map((card, i) => {
+                    const forceDown =
+                      i === 1 &&
+                      state.phase === "settlement" &&
+                      !dealerHoleRevealed;
+                    return (
+                      <PlayingCard
+                        key={i === 1 ? "dealer-hole-slot" : card.id}
+                        card={card}
+                        index={i}
+                        forceFaceDown={forceDown}
+                        highlight={
+                          settlementRevealed && state.dealerBlackjack
+                            ? "blackjack"
+                            : settlementRevealed && state.dealerBust
+                            ? "bust"
+                            : "none"
+                        }
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -621,9 +848,16 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 {state.settings.dealerHitsSoft17 ? "17 DURO" : "TODO 17"} ·
                 SEGURO PAGA 2 A 1
               </p>
-              <div className="mt-2 inline-flex items-center gap-2 rounded-full border border-white/10 bg-black/50 px-4 py-1.5 text-xs font-medium text-amber-100 backdrop-blur-sm sm:text-sm">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                {state.lastMessage}
+              <div className="mt-2 inline-flex items-center gap-2 rounded-full border border-white/10 bg-black/55 px-4 py-1.5 text-xs font-medium text-amber-100 shadow-lg backdrop-blur-sm sm:text-sm">
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    isAnimatingDealer
+                      ? "animate-ping bg-amber-400"
+                      : "bg-emerald-400"
+                  )}
+                />
+                {displayedStatusText}
               </div>
             </div>
           </div>
@@ -636,12 +870,13 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 state.activeSeatIndex === seatIdx;
               const isMine = seat?.playerId === profile?.playerId;
               const seatEmotes = emotes.filter((e) => e.seatIndex === seatIdx);
+              const streak = seat ? winStreaks[seat.playerId] || 0 : 0;
 
               if (!seat) {
                 return (
                   <div
                     key={seatIdx}
-                    className="flex min-h-[190px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-amber-200/20 bg-black/15 p-4 text-center transition hover:border-amber-300/40 hover:bg-black/25"
+                    className="flex min-h-[205px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-amber-200/20 bg-black/15 p-4 text-center transition hover:border-amber-300/40 hover:bg-black/25"
                   >
                     <span className="text-[11px] font-semibold uppercase tracking-widest text-amber-200/40">
                       Asiento {seatIdx + 1}
@@ -681,27 +916,57 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 );
               }
 
+              const seatTotalPayout =
+                state.phase === "settlement" && settlementRevealed
+                  ? seat.hands.reduce(
+                      (acc, h) =>
+                        acc +
+                        (h.outcome === "win" || h.outcome === "blackjack"
+                          ? h.payout - h.bet
+                          : 0),
+                      0
+                    )
+                  : 0;
+
+              const seatAllBusted =
+                state.phase === "settlement" &&
+                settlementRevealed &&
+                seat.hands.length > 0 &&
+                seat.hands.every((h) => h.outcome === "bust");
+
               return (
                 <div
                   key={seat.playerId}
                   className={cn(
-                    "relative flex min-h-[210px] flex-col justify-between rounded-2xl border p-3 transition-all",
+                    "relative flex min-h-[218px] flex-col justify-between rounded-2xl border p-3 transition-all duration-300",
                     isActiveSeat
-                      ? "border-amber-400 bg-black/55 shadow-[0_0_30px_rgba(251,191,36,0.3)]"
+                      ? "animate-turn-glow border-amber-400 bg-black/55"
                       : isMine
                       ? "border-emerald-400/45 bg-black/40"
-                      : "border-white/10 bg-black/30"
+                      : "border-white/10 bg-black/30",
+                    seatAllBusted && "animate-bust-shake"
                   )}
                 >
-                  {/* Floating Emotes */}
+                  {/* Floating Speech-Bubble Emotes */}
                   {seatEmotes.map((ev) => (
                     <div
                       key={ev.id}
-                      className="animate-float-emote pointer-events-none absolute -top-4 left-1/2 z-30 -translate-x-1/2 text-3xl drop-shadow-lg"
+                      className="animate-float-emote pointer-events-none absolute -top-5 left-1/2 z-30 flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-400/45 bg-zinc-950/95 px-3 py-1 text-sm font-bold text-amber-100 shadow-2xl"
                     >
-                      {ev.emoji}
+                      <span className="text-lg leading-none">{ev.emoji}</span>
+                      {ev.text && <span className="text-xs">{ev.text}</span>}
                     </div>
                   ))}
+
+                  {/* Floating Win Payout Delta */}
+                  {seatTotalPayout > 0 && (
+                    <div
+                      key={`pay_${state.roundNumber}_${seat.playerId}`}
+                      className="animate-payout-float pointer-events-none absolute -top-3 left-1/2 z-20 whitespace-nowrap rounded-full bg-emerald-400 px-3 py-0.5 font-mono text-xs font-black text-zinc-950 shadow-lg shadow-emerald-400/40"
+                    >
+                      +{formatChips(seatTotalPayout)}
+                    </div>
+                  )}
 
                   {/* Seat Header */}
                   <div className="flex items-center justify-between gap-2">
@@ -716,6 +981,14 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                           </span>
                           {seat.isHost && (
                             <Crown className="h-3 w-3 shrink-0 text-amber-400" />
+                          )}
+                          {streak >= 2 && (
+                            <span
+                              title={`Racha de ${streak} victorias`}
+                              className="inline-flex items-center gap-0.5 rounded-full bg-orange-500/25 px-1.5 py-0.5 text-[9px] font-extrabold text-orange-300"
+                            >
+                              <Flame className="h-2.5 w-2.5" />x{streak}
+                            </span>
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px]">
@@ -741,7 +1014,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
                     {isMine &&
                       (state.phase === "betting" ||
-                        state.phase === "settlement") && (
+                        (state.phase === "settlement" &&
+                          settlementRevealed)) && (
                         <button
                           type="button"
                           onClick={() => sendSeatRequest({ type: "leave" })}
@@ -769,26 +1043,13 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                     )}
                   </div>
 
-                  {/* Cards / Betting Circle */}
+                  {/* Cards / Visual Chip Pile */}
                   <div className="my-3 flex flex-1 flex-col items-center justify-center gap-2">
                     {seat.hands.length === 0 ? (
                       <div className="flex flex-col items-center gap-1.5">
-                        <div
-                          className={cn(
-                            "flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-dashed transition",
-                            seat.pendingBet > 0
-                              ? "border-amber-400 bg-amber-400/15 text-amber-200"
-                              : "border-white/20 bg-black/25 text-zinc-500"
-                          )}
-                        >
-                          <span className="font-mono text-xs font-extrabold">
-                            {seat.pendingBet > 0
-                              ? formatChips(seat.pendingBet)
-                              : "Apuesta"}
-                          </span>
-                        </div>
+                        <BetChipPile amount={seat.pendingBet} />
                         {seat.pendingSideBet > 0 && (
-                          <span className="rounded-full border border-purple-400/40 bg-purple-500/20 px-2 py-0.5 text-[10px] font-bold text-purple-200">
+                          <span className="animate-chip-drop rounded-full border border-purple-400/40 bg-purple-500/20 px-2 py-0.5 text-[10px] font-bold text-purple-200">
                             Pairs {formatChips(seat.pendingSideBet)}
                           </span>
                         )}
@@ -801,7 +1062,13 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                           });
                           const isHandActive =
                             isActiveSeat && seat.activeHandIndex === handIdx;
-                          const badge = outcomeBadge(hand);
+                          const showFinalBadge =
+                            hand.outcome === "bust" ||
+                            (state.phase === "settlement" &&
+                              settlementRevealed);
+                          const badge = showFinalBadge
+                            ? outcomeBadge(hand)
+                            : null;
 
                           return (
                             <div
@@ -820,9 +1087,11 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                                     index={cIdx}
                                     compact={seat.hands.length > 1}
                                     highlight={
+                                      showFinalBadge &&
                                       hand.outcome === "blackjack"
                                         ? "blackjack"
-                                        : hand.outcome === "win"
+                                        : showFinalBadge &&
+                                          hand.outcome === "win"
                                         ? "win"
                                         : hand.outcome === "bust"
                                         ? "bust"
@@ -894,22 +1163,32 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
           </div>
         </div>
 
-        {/* Bottom Controls & Emote Dock */}
+        {/* Bottom Controls & Interactive Taunt Dock */}
         <div className="rounded-2xl border border-amber-500/20 bg-[#0d1513]/95 p-4 shadow-2xl backdrop-blur-xl">
-          <div className="flex flex-col items-center justify-between gap-4 lg:flex-row">
-            {/* Emote Bar */}
-            <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-black/35 px-2.5 py-1.5">
-              <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-wider text-zinc-500 sm:inline">
-                Reacción
+          {/* Strategy Coach Hint Banner (when enabled) */}
+          {coachSuggestion && (
+            <div className="mb-3 flex items-center justify-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200">
+              <Lightbulb className="h-3.5 w-3.5 text-amber-300" />
+              <span>
+                Estrategia básica sugiere:{" "}
+                <strong className="text-amber-100">{coachSuggestion}</strong>
               </span>
-              {QUICK_EMOTES.map((emoji) => (
+            </div>
+          )}
+
+          <div className="flex flex-col items-center justify-between gap-4 lg:flex-row">
+            {/* Quick Taunts & Emotes */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/35 px-2.5 py-1.5">
+              {QUICK_TAUNTS.map((item) => (
                 <button
-                  key={emoji}
+                  key={item.label}
                   type="button"
-                  onClick={() => sendEmote(emoji)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-lg transition hover:scale-125 hover:bg-white/10 active:scale-95"
+                  onClick={() => sendTaunt(item.emoji, item.text)}
+                  title={item.label}
+                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-zinc-200 transition hover:scale-105 hover:bg-white/10 active:scale-95"
                 >
-                  {emoji}
+                  <span className="text-base leading-none">{item.emoji}</span>
+                  <span className="hidden xl:inline">{item.text}</span>
                 </button>
               ))}
             </div>
@@ -925,7 +1204,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
               {/* BETTING PHASE */}
               {mySeat && state.phase === "betting" && (
-                <div className="flex flex-wrap items-center justify-center gap-3">
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
                   {mySeat.chips < state.settings.minBet &&
                   mySeat.pendingBet === 0 ? (
                     <button
@@ -963,7 +1242,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                                 : "text-zinc-400 hover:text-white"
                             )}
                           >
-                            Perfect Pairs
+                            Pairs
                           </button>
                         </div>
                       )}
@@ -979,20 +1258,68 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                         }
                       />
 
-                      <button
-                        type="button"
-                        disabled={busy || mySeat.pendingBet === 0}
-                        onClick={() => sendGameAction("clear_bet")}
-                        className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10 disabled:opacity-35"
-                      >
-                        Limpiar
-                      </button>
+                      {/* Quick 2x & All-In buttons */}
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            mySeat.pendingBet <= 0 ||
+                            availableChipsForBet < mySeat.pendingBet ||
+                            mySeat.pendingBet * 2 > state.settings.maxBet
+                          }
+                          onClick={() =>
+                            sendGameAction("place_bet", {
+                              amount: mySeat.pendingBet,
+                              isSideBet: false,
+                            })
+                          }
+                          title="Duplicar apuesta actual"
+                          className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-400/20 disabled:opacity-30"
+                        >
+                          2x
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            availableChipsForBet <= 0 ||
+                            mySeat.pendingBet >= state.settings.maxBet
+                          }
+                          onClick={() => {
+                            const maxAdd = Math.min(
+                              availableChipsForBet,
+                              state.settings.maxBet - mySeat.pendingBet
+                            );
+                            if (maxAdd > 0) {
+                              sendGameAction("place_bet", {
+                                amount: maxAdd,
+                                isSideBet: false,
+                              });
+                            }
+                          }}
+                          title="Apostar todo hasta el límite de la mesa"
+                          className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2.5 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-30"
+                        >
+                          All-In
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busy || mySeat.pendingBet === 0}
+                          onClick={() => sendGameAction("clear_bet")}
+                          className="rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10 disabled:opacity-35"
+                        >
+                          Limpiar
+                        </button>
+                      </div>
 
                       <button
                         type="button"
                         disabled={busy || !canStartRound}
                         onClick={() => sendGameAction("start_round")}
-                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:scale-[1.02] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Repartir Ronda
                       </button>
@@ -1002,34 +1329,38 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               )}
 
               {/* INSURANCE PHASE */}
-              {mySeat && state.phase === "insurance" && isMyTurn && myActiveHand && (
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                    <Shield className="h-4 w-4 text-amber-400" />
-                    ¿Seguro por {formatChips(Math.floor(myActiveHand.bet / 2))}?
-                    (Paga 2:1)
+              {mySeat &&
+                state.phase === "insurance" &&
+                isMyTurn &&
+                myActiveHand && (
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                      <Shield className="h-4 w-4 text-amber-400" />
+                      ¿Seguro por{" "}
+                      {formatChips(Math.floor(myActiveHand.bet / 2))}? (Paga
+                      2:1)
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        busy ||
+                        mySeat.chips < Math.floor(myActiveHand.bet / 2)
+                      }
+                      onClick={() => sendGameAction("insurance_accept")}
+                      className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-extrabold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-40"
+                    >
+                      Tomar Seguro
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => sendGameAction("insurance_decline")}
+                      className="rounded-xl border border-white/15 bg-white/10 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-white/15"
+                    >
+                      No, gracias
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={
-                      busy ||
-                      mySeat.chips < Math.floor(myActiveHand.bet / 2)
-                    }
-                    onClick={() => sendGameAction("insurance_accept")}
-                    className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-extrabold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-40"
-                  >
-                    Tomar Seguro
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => sendGameAction("insurance_decline")}
-                    className="rounded-xl border border-white/15 bg-white/10 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-white/15"
-                  >
-                    No, gracias
-                  </button>
-                </div>
-              )}
+                )}
 
               {/* PLAYING PHASE */}
               {mySeat && state.phase === "playing" && (
@@ -1040,24 +1371,27 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                         type="button"
                         disabled={busy}
                         onClick={() => sendGameAction("hit")}
-                        className="rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-emerald-500/25 transition hover:bg-emerald-400 disabled:opacity-40"
+                        className="rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-emerald-500/25 transition hover:scale-[1.03] hover:bg-emerald-400 active:scale-95 disabled:opacity-40"
                       >
-                        Pedir <span className="ml-1 text-[10px] opacity-70">[H]</span>
+                        Pedir{" "}
+                        <span className="ml-1 text-[10px] opacity-70">[H]</span>
                       </button>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => sendGameAction("stand")}
-                        className="rounded-xl bg-rose-500 px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-rose-500/25 transition hover:bg-rose-400 disabled:opacity-40"
+                        className="rounded-xl bg-rose-500 px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-rose-500/25 transition hover:scale-[1.03] hover:bg-rose-400 active:scale-95 disabled:opacity-40"
                       >
                         Plantarse{" "}
                         <span className="ml-1 text-[10px] opacity-80">[S]</span>
                       </button>
                       <button
                         type="button"
-                        disabled={busy || !canDoubleHand(myActiveHand, mySeat)}
+                        disabled={
+                          busy || !canDoubleHand(myActiveHand, mySeat)
+                        }
                         onClick={() => sendGameAction("double")}
-                        className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-400/20 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
+                        className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-400/20 transition hover:scale-[1.03] hover:bg-amber-300 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
                       >
                         Doblar{" "}
                         <span className="ml-1 text-[10px] opacity-70">[D]</span>
@@ -1066,7 +1400,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                         type="button"
                         disabled={busy || !canSplitHand(myActiveHand, mySeat)}
                         onClick={() => sendGameAction("split")}
-                        className="rounded-xl border border-purple-400/50 bg-purple-500/25 px-5 py-2.5 text-sm font-extrabold text-purple-100 transition hover:bg-purple-500/40 disabled:cursor-not-allowed disabled:opacity-35"
+                        className="rounded-xl border border-purple-400/50 bg-purple-500/25 px-5 py-2.5 text-sm font-extrabold text-purple-100 transition hover:scale-[1.03] hover:bg-purple-500/40 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
                       >
                         Dividir{" "}
                         <span className="ml-1 text-[10px] opacity-80">[P]</span>
@@ -1090,12 +1424,16 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               {state.phase === "settlement" && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || isAnimatingDealer}
                   onClick={() => sendGameAction("next_round")}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:brightness-110"
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:scale-[1.02] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <RefreshCw className="h-4 w-4" />
-                  Siguiente Ronda
+                  <RefreshCw
+                    className={cn("h-4 w-4", isAnimatingDealer && "animate-spin")}
+                  />
+                  {isAnimatingDealer
+                    ? "Resolviendo mesa..."
+                    : "Siguiente Ronda"}
                 </button>
               )}
             </div>
@@ -1125,7 +1463,10 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 que el crupier sin pasarse de 21.
               </li>
               <li>
-                • <strong className="text-amber-300">Blackjack Natural (3:2):</strong>{" "}
+                •{" "}
+                <strong className="text-amber-300">
+                  Blackjack Natural (3:2):
+                </strong>{" "}
                 As + carta de 10 en las dos primeras cartas.
               </li>
               <li>
