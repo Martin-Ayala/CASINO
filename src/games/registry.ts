@@ -41,6 +41,28 @@ export const CASINO_GAMES: CasinoGameDefinition[] = [
     ],
   },
   {
+    id: "monopoly",
+    slug: "monopoly",
+    name: "Monopoly Royale · México & VIP",
+    tagline: "Tablero rápido de 24 casillas · 2 a 5 amigos",
+    description:
+      "Compra Pochutla VIP, Mérida, Oaxaca, CDMX, Cancún, Las Vegas y Montecarlo. Cobra rentas, construye casas y hoteles, saca cartas de suerte y llévate el Pozo Libre.",
+    status: "live",
+    minPlayers: 2,
+    maxPlayers: 5,
+    minBet: 100,
+    maxBet: 1500,
+    accentColor: "amber",
+    badge: "Nuevo · Disponible",
+    href: "/games/monopoly",
+    features: [
+      "Ciudades de México & Casino VIP",
+      "Casas, Hoteles y Dobles",
+      "Cartas de Suerte y Pozo Libre",
+      "Bots opcionales",
+    ],
+  },
+  {
     id: "roulette",
     slug: "roulette",
     name: "Ruleta Europea",

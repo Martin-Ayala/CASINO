@@ -90,6 +90,12 @@ export function Navbar({ onProfileChange }: NavbarProps) {
           >
             Blackjack 21
           </Link>
+          <Link
+            href="/games/monopoly"
+            className="transition-colors hover:text-amber-300"
+          >
+            Monopoly Royale
+          </Link>
         </nav>
 
         <div className="flex items-center gap-2.5">
