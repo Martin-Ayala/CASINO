@@ -933,13 +933,13 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     victory: "Victoria",
   };
 
-  // Radial seat coordinates around the Round Table on desktop (lg+)
+  // Balanced radial seat coordinates inside the Round Table on desktop (lg+)
   const ROUND_SEAT_POS: Record<number, string> = {
-    0: "lg:absolute lg:left-[4%] lg:top-[7%] lg:w-[230px]",
-    1: "lg:absolute lg:right-[4%] lg:top-[7%] lg:w-[230px]",
-    2: "lg:absolute lg:bottom-[3%] lg:left-1/2 lg:-translate-x-1/2 lg:w-[250px]",
-    3: "lg:absolute lg:bottom-[18%] lg:left-[3%] lg:w-[230px]",
-    4: "lg:absolute lg:bottom-[18%] lg:right-[3%] lg:w-[230px]",
+    0: "lg:absolute lg:left-[11%] lg:top-[8%] lg:w-[215px]",
+    1: "lg:absolute lg:right-[11%] lg:top-[8%] lg:w-[215px]",
+    2: "lg:absolute lg:bottom-[4%] lg:left-1/2 lg:-translate-x-1/2 lg:w-[235px]",
+    3: "lg:absolute lg:bottom-[18%] lg:left-[5%] lg:w-[215px]",
+    4: "lg:absolute lg:bottom-[18%] lg:right-[5%] lg:w-[215px]",
   };
 
   return (
@@ -1199,10 +1199,24 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
           )}
 
           {/* Subtle Gold Rail Accent */}
-          <div className="pointer-events-none absolute inset-2 rounded-[1.6rem] border border-amber-300/15 sm:inset-3 sm:rounded-[2.4rem]" />
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-2 border border-amber-300/20 sm:inset-3",
+              isPvP
+                ? "rounded-[2rem] lg:rounded-[17rem]"
+                : "rounded-[1.6rem] sm:rounded-[2.4rem]"
+            )}
+          />
 
-          {/* Visual Interactive 6-Deck Shoe in Top-Right */}
-          <div className="absolute right-4 top-4 z-20 sm:right-7 sm:top-6">
+          {/* Visual Interactive 6-Deck Shoe (Centered top inside oval in PvP, top-right in Classic) */}
+          <div
+            className={cn(
+              "z-20",
+              isPvP
+                ? "mb-3 flex justify-center lg:absolute lg:left-1/2 lg:top-6 lg:mb-0 lg:-translate-x-1/2"
+                : "absolute right-4 top-4 sm:right-7 sm:top-6"
+            )}
+          >
             <ShoeIndicator
               remaining={state.shoeRemaining}
               total={state.shoeTotal}
@@ -1214,7 +1228,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
           {/* Center Top Section: Dealer (Classic) OR Shared Pot (PvP 21) */}
           {isPvP ? (
-            <div className="relative z-10 flex flex-col items-center py-2">
+            <div className="relative z-10 flex flex-col items-center py-2 lg:-mt-12">
               <div className="mb-2 flex items-center gap-2 rounded-full border border-purple-400/35 bg-purple-950/60 px-4 py-1 text-xs font-bold uppercase tracking-[0.2em] text-purple-200 backdrop-blur-sm">
                 <Trophy className="h-3.5 w-3.5 text-amber-300" />
                 <span>Pozo en Juego</span>
@@ -1416,18 +1430,24 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 <div
                   key={seat.playerId}
                   className={cn(
-                    "relative flex min-h-[195px] flex-col justify-between rounded-2xl border p-3 backdrop-blur-sm transition-all duration-300",
+                    "relative flex min-h-[185px] flex-col justify-between rounded-2xl border p-3 backdrop-blur-sm transition-all duration-300",
                     roundPosClass,
                     isSpotlighted
                       ? "animate-turn-glow z-30 scale-105 border-amber-300 bg-black/75 shadow-[0_0_45px_rgba(251,191,36,0.5)]"
                       : isActiveSeat
-                      ? "animate-turn-glow border-amber-400 bg-black/60"
+                      ? "animate-turn-glow z-20 border-amber-400 bg-black/65"
                       : isMine
-                      ? "border-emerald-400/50 bg-black/45"
+                      ? "z-10 border-emerald-400 bg-emerald-950/60 ring-2 ring-emerald-400/75 shadow-[0_0_30px_rgba(52,211,153,0.32)]"
                       : "border-white/15 bg-black/35",
                     seatAllBusted && "animate-bust-shake"
                   )}
                 >
+                  {/* Unmistakable "TÚ" pill on your own seat */}
+                  {isMine && (
+                    <div className="pointer-events-none absolute -top-2.5 left-1/2 z-20 -translate-x-1/2 rounded-full bg-gradient-to-r from-emerald-300 to-emerald-400 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-zinc-950 shadow-md shadow-emerald-400/40">
+                      TÚ
+                    </div>
+                  )}
                   {/* Floating Speech-Bubble Emotes */}
                   {seatEmotes.map((ev) => (
                     <div

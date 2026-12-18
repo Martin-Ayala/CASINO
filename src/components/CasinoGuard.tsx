@@ -176,7 +176,7 @@ export function CasinoGuard({ children }: { children: React.ReactNode }) {
                     setNameError(null);
                   }}
                   maxLength={20}
-                  placeholder="Ej. Martin, ElPro, Sofía..."
+                  placeholder="Ej. Pochutla, ElPro, Sofía..."
                   className="w-full rounded-xl border border-white/15 bg-black/55 px-4 py-3 text-sm font-semibold text-white placeholder:font-normal placeholder:text-zinc-500 outline-none focus:border-amber-400"
                 />
                 {nameError && (
