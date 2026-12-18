@@ -65,6 +65,7 @@ export async function POST(request: Request) {
 
     const sanitizedSettings: Partial<TableSettings> = {
       ...DEFAULT_TABLE_SETTINGS,
+      gameMode: body.settings?.gameMode === "pvp" ? "pvp" : "dealer",
       minBet: Math.max(5, Math.min(500, Number(body.settings?.minBet ?? 10))),
       maxBet: Math.max(
         100,
@@ -75,7 +76,7 @@ export async function POST(request: Request) {
         Math.min(50000, Number(body.settings?.startingChips ?? 1000))
       ),
       dealerHitsSoft17: Boolean(body.settings?.dealerHitsSoft17 ?? false),
-      allowSideBet: body.settings?.allowSideBet !== false,
+      allowSideBet: false,
       maxSeats: 5,
       deckCount: 6,
     };

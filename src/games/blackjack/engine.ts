@@ -28,12 +28,13 @@ const RANKS: Rank[] = [
 ];
 
 export const DEFAULT_TABLE_SETTINGS: TableSettings = {
+  gameMode: "dealer",
   maxSeats: 5,
   minBet: 10,
   maxBet: 2000,
   dealerHitsSoft17: false,
   deckCount: 6,
-  allowSideBet: true,
+  allowSideBet: false,
   startingChips: 1000,
 };
 
@@ -170,8 +171,10 @@ export function createInitialRoomState(params: {
     roomCode: params.roomCode,
     roomName: params.roomName,
     hostId: params.hostId,
+    closed: false,
     phase: "betting",
     roundNumber: 0,
+    pot: 0,
     settings,
     dealerCards: [],
     dealerValue: 0,
@@ -282,6 +285,31 @@ export function leaveSeat(
 
   state.seats[idx] = null;
   state.lastMessage = `${seat.name} dejó la mesa.`;
+  state.updatedAt = new Date().toISOString();
+  return { ok: true };
+}
+
+export function kickSeat(
+  state: BlackjackPublicState,
+  requesterId: string,
+  seatIndex: number
+): { ok: boolean; error?: string } {
+  if (requesterId !== state.hostId) {
+    return { ok: false, error: "Solo el anfitrión puede expulsar jugadores." };
+  }
+  if (state.phase !== "betting" && state.phase !== "settlement") {
+    return {
+      ok: false,
+      error: "Espera a que termine la ronda actual para liberar ese asiento.",
+    };
+  }
+  const target = state.seats[seatIndex];
+  if (!target) return { ok: false, error: "Ese asiento ya está vacío." };
+  if (target.playerId === state.hostId) {
+    return { ok: false, error: "No puedes expulsarte a ti mismo." };
+  }
+  state.seats[seatIndex] = null;
+  state.lastMessage = `${target.name} fue retirado de la mesa por el anfitrión.`;
   state.updatedAt = new Date().toISOString();
   return { ok: true };
 }
@@ -454,6 +482,15 @@ export function startRound(
   const bettingSeats = state.seats.filter(
     (s): s is PlayerSeat => s !== null && s.pendingBet >= state.settings.minBet
   );
+  const isPvP = state.settings.gameMode === "pvp";
+
+  if (isPvP && bettingSeats.length < 2) {
+    return {
+      ok: false,
+      error:
+        "En modo Entre Amigos (Pozo 21) se necesitan al menos 2 jugadores con apuesta (o añade un Bot).",
+    };
+  }
   if (bettingSeats.length === 0) {
     return {
       ok: false,
@@ -468,6 +505,7 @@ export function startRound(
   }
 
   state.roundNumber += 1;
+  state.pot = 0;
   state.dealerCards = [];
   state.dealerValue = 0;
   state.dealerSoft = false;
@@ -482,6 +520,9 @@ export function startRound(
       const totalWager = seat.pendingBet + seat.pendingSideBet;
       seat.chips -= totalWager;
       seat.sessionNet -= totalWager;
+      if (isPvP) {
+        state.pot += seat.pendingBet;
+      }
       seat.hands = [
         {
           id: makeId("hand"),
@@ -508,32 +549,41 @@ export function startRound(
     }
   }
 
-  // Deal first card to each active player, then dealer upcard
+  // Deal first card to each active player, then dealer upcard (dealer mode only)
   for (const seat of bettingSeats) {
     seat.hands[0].cards.push(drawCard(state, secrets, true));
   }
-  const dealerUp = drawCard(state, secrets, true);
-  state.dealerCards.push(dealerUp);
+  let dealerUp: Card | null = null;
+  let realHole: Card | null = null;
 
-  // Deal second card to each active player, then dealer hole card (hidden!)
+  if (!isPvP) {
+    dealerUp = drawCard(state, secrets, true);
+    state.dealerCards.push(dealerUp);
+  }
+
+  // Deal second card to each active player, then dealer hole card (dealer mode only)
   for (const seat of bettingSeats) {
     seat.hands[0].cards.push(drawCard(state, secrets, true));
   }
-  const realHole = drawCard(state, secrets, false);
-  secrets.dealerHoleCard = realHole;
-  // Push masked placeholder to public state so clients NEVER see the real hole card
-  state.dealerCards.push({
-    id: "dealer-hole-hidden",
-    suit: "spades",
-    rank: "A",
-    faceUp: false,
-  });
+  if (!isPvP) {
+    realHole = drawCard(state, secrets, false);
+    secrets.dealerHoleCard = realHole;
+    // Push masked placeholder to public state so clients NEVER see the real hole card
+    state.dealerCards.push({
+      id: "dealer-hole-hidden",
+      suit: "spades",
+      rank: "A",
+      faceUp: false,
+    });
 
-  const dealerVisible = evaluateCards(state.dealerCards, { onlyFaceUp: true });
-  state.dealerValue = dealerVisible.total;
-  state.dealerSoft = dealerVisible.isSoft;
+    const dealerVisible = evaluateCards(state.dealerCards, {
+      onlyFaceUp: true,
+    });
+    state.dealerValue = dealerVisible.total;
+    state.dealerSoft = dealerVisible.isSoft;
+  }
 
-  // Evaluate initial hands & Perfect Pairs side bets immediately
+  // Evaluate initial hands
   const sideBetWinners: string[] = [];
   for (const seat of bettingSeats) {
     const hand = seat.hands[0];
@@ -543,7 +593,11 @@ export function startRound(
       hand.isStood = true;
     }
     if (hand.sideBet > 0) {
-      const pp = evaluatePerfectPairs(hand.cards[0], hand.cards[1], hand.sideBet);
+      const pp = evaluatePerfectPairs(
+        hand.cards[0],
+        hand.cards[1],
+        hand.sideBet
+      );
       hand.sideBetOutcome = pp.outcome;
       hand.sideBetPayout = pp.payout;
       if (pp.payout > 0) {
@@ -554,28 +608,28 @@ export function startRound(
     }
   }
 
-  // Check if dealer shows an Ace -> offer Insurance or check Blackjack
-  const realDealerFull = evaluateCards([dealerUp, realHole]);
-  if (dealerUp.rank === "A") {
-    // Check if any player can afford insurance
-    const anyCanInsure = bettingSeats.some(
-      (s) => s.chips >= Math.floor(s.hands[0].bet / 2)
-    );
-    if (anyCanInsure) {
-      state.phase = "insurance";
-      state.activeSeatIndex = bettingSeats[0].seatIndex;
-      state.turnStartedAt = new Date().toISOString();
-      state.lastMessage =
-        "El crupier muestra un As. ¿Deseas tomar Seguro (paga 2:1)?";
-      state.updatedAt = new Date().toISOString();
+  // Dealer-mode only: Insurance & dealer natural Blackjack check
+  if (!isPvP && dealerUp && realHole) {
+    const realDealerFull = evaluateCards([dealerUp, realHole]);
+    if (dealerUp.rank === "A") {
+      const anyCanInsure = bettingSeats.some(
+        (s) => s.chips >= Math.floor(s.hands[0].bet / 2)
+      );
+      if (anyCanInsure) {
+        state.phase = "insurance";
+        state.activeSeatIndex = bettingSeats[0].seatIndex;
+        state.turnStartedAt = new Date().toISOString();
+        state.lastMessage =
+          "El crupier muestra un As. ¿Deseas tomar Seguro (paga 2:1)?";
+        state.updatedAt = new Date().toISOString();
+        return { ok: true };
+      }
+    }
+
+    if (realDealerFull.isBlackjack) {
+      revealAndSettle(state, secrets);
       return { ok: true };
     }
-  }
-
-  // If dealer has natural Blackjack (10-value upcard or no one could insure Ace)
-  if (realDealerFull.isBlackjack) {
-    revealAndSettle(state, secrets);
-    return { ok: true };
   }
 
   const nextSeat = findNextPlayableSeat(state, 0);
@@ -759,6 +813,9 @@ export function playerAction(
     }
     seat.chips -= hand.bet;
     seat.sessionNet -= hand.bet;
+    if (state.settings.gameMode === "pvp") {
+      state.pot += hand.bet;
+    }
     hand.bet *= 2;
     hand.isDoubled = true;
     hand.cards.push(drawCard(state, secrets, true));
@@ -781,6 +838,9 @@ export function playerAction(
     }
     seat.chips -= hand.bet;
     seat.sessionNet -= hand.bet;
+    if (state.settings.gameMode === "pvp") {
+      state.pot += hand.bet;
+    }
 
     const secondCard = hand.cards.pop()!;
     hand.isSplit = true;
@@ -826,6 +886,90 @@ function revealAndSettle(
 ): void {
   state.phase = "dealer_turn";
   state.activeSeatIndex = null;
+  state.turnStartedAt = null;
+
+  // PvP Mode ("Entre Amigos — El más cercano a 21 gana el pozo")
+  if (state.settings.gameMode === "pvp") {
+    const contenders: Array<{
+      seat: PlayerSeat;
+      hand: BlackjackHand;
+      total: number;
+      rankScore: number;
+    }> = [];
+
+    for (const seat of state.seats) {
+      if (!seat || seat.hands.length === 0) continue;
+      for (const hand of seat.hands) {
+        seat.stats.handsPlayed += 1;
+        const pEval = evaluateCards(hand.cards, { isSplitHand: hand.isSplit });
+        if (hand.isBust || pEval.isBust) {
+          hand.outcome = "bust";
+          hand.payout = 0;
+        } else {
+          contenders.push({
+            seat,
+            hand,
+            total: pEval.total,
+            rankScore: hand.isBlackjack ? 21.5 : pEval.total,
+          });
+        }
+      }
+    }
+
+    if (contenders.length === 0) {
+      // Everyone busted -> refund original bets
+      for (const seat of state.seats) {
+        if (!seat) continue;
+        for (const hand of seat.hands) {
+          hand.outcome = "push";
+          hand.payout = hand.bet;
+          seat.chips += hand.bet;
+          seat.sessionNet += hand.bet;
+        }
+      }
+      state.phase = "settlement";
+      state.lastMessage =
+        "¡Todos se pasaron de 21! Se devuelven las apuestas.";
+      state.updatedAt = new Date().toISOString();
+      return;
+    }
+
+    const bestScore = Math.max(...contenders.map((c) => c.rankScore));
+    const winners = contenders.filter((c) => c.rankScore === bestScore);
+    const share = Math.floor(state.pot / winners.length);
+    const remainder = state.pot - share * winners.length;
+
+    for (const item of contenders) {
+      const winIdx = winners.indexOf(item);
+      if (winIdx !== -1) {
+        const prize = share + (winIdx === 0 ? remainder : 0);
+        item.hand.outcome = item.hand.isBlackjack ? "blackjack" : "win";
+        item.hand.payout = prize;
+        item.seat.chips += prize;
+        item.seat.sessionNet += prize;
+        item.seat.stats.wins += 1;
+        if (item.hand.isBlackjack) item.seat.stats.blackjacks += 1;
+        const profit = prize - item.hand.bet;
+        if (profit > item.seat.stats.biggestWin) {
+          item.seat.stats.biggestWin = profit;
+        }
+      } else {
+        item.hand.outcome = "lose";
+        item.hand.payout = 0;
+      }
+    }
+
+    state.phase = "settlement";
+    const winningTotalLabel = bestScore === 21.5 ? "Blackjack 21" : `${bestScore}`;
+    if (winners.length === 1) {
+      state.lastMessage = `🏆 ¡${winners[0].seat.name} gana el pozo de $${state.pot} con ${winningTotalLabel}!`;
+    } else {
+      const names = winners.map((w) => w.seat.name).join(" y ");
+      state.lastMessage = `🤝 Empate en ${winningTotalLabel} entre ${names} — se reparten $${state.pot}.`;
+    }
+    state.updatedAt = new Date().toISOString();
+    return;
+  }
 
   // Reveal dealer's real hole card
   if (secrets.dealerHoleCard) {
@@ -939,6 +1083,7 @@ export function resetForNextRound(state: BlackjackPublicState): {
     return { ok: false, error: "La ronda actual aún no termina." };
   }
   state.phase = "betting";
+  state.pot = 0;
   state.dealerCards = [];
   state.dealerValue = 0;
   state.dealerSoft = false;

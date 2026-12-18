@@ -24,7 +24,10 @@ export default function CasinoHubPage() {
   const [joinCode, setJoinCode] = useState("");
   const [creatingQuick, setCreatingQuick] = useState(false);
 
-  const handleQuickPlay = async (withBots: number) => {
+  const handleQuickPlay = async (
+    withBots: number,
+    gameMode: "dealer" | "pvp" = "dealer"
+  ) => {
     const p = profile || loadPlayerProfile();
     setCreatingQuick(true);
     try {
@@ -33,7 +36,9 @@ export default function CasinoHubPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           roomName:
-            withBots > 0
+            gameMode === "pvp"
+              ? `Pozo 21 de ${p.name}`
+              : withBots > 0
               ? `Práctica de ${p.name}`
               : `Mesa VIP de ${p.name}`,
           hostId: p.playerId,
@@ -41,6 +46,7 @@ export default function CasinoHubPage() {
           hostAvatar: p.avatar,
           autoSeatHost: true,
           withBots,
+          settings: { gameMode },
         }),
       });
       const data = await res.json();
@@ -89,36 +95,45 @@ export default function CasinoHubPage() {
 
               <p className="mt-4 max-w-xl text-base text-zinc-300 sm:text-lg">
                 Crea una mesa privada en un segundo, comparte el código y juega
-                en tiempo real con reglas reales de Las Vegas, Perfect Pairs,
-                reacciones en vivo y arquitectura lista para nuevos juegos.
+                en tiempo real contra el crupier o en modo Pozo 21 entre amigos.
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   disabled={creatingQuick}
-                  onClick={() => handleQuickPlay(0)}
+                  onClick={() => handleQuickPlay(0, "dealer")}
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 px-6 py-3.5 text-sm font-extrabold text-zinc-950 shadow-lg shadow-amber-500/25 transition hover:brightness-110 disabled:opacity-50"
                 >
                   <Crown className="h-4 w-4" />
-                  Crear Mesa con Amigos
+                  Mesa Vs. Crupier
                 </button>
 
                 <button
                   type="button"
                   disabled={creatingQuick}
-                  onClick={() => handleQuickPlay(2)}
+                  onClick={() => handleQuickPlay(0, "pvp")}
+                  className="inline-flex items-center gap-2 rounded-xl border border-purple-400/40 bg-purple-500/20 px-5 py-3.5 text-sm font-bold text-purple-100 transition hover:bg-purple-500/30 disabled:opacity-50"
+                >
+                  <Users className="h-4 w-4" />
+                  Entre Amigos (Pozo 21)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={creatingQuick}
+                  onClick={() => handleQuickPlay(2, "dealer")}
                   className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-5 py-3.5 text-sm font-bold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
                 >
                   <Bot className="h-4 w-4" />
-                  Jugar Solo vs Bots
+                  Solo vs Bots
                 </button>
 
                 <Link
                   href="/games/blackjack"
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-5 py-3.5 text-sm font-semibold text-zinc-200 transition hover:border-amber-400/40 hover:text-white"
                 >
-                  Configurar Mesa
+                  Configurar
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </div>
@@ -168,9 +183,9 @@ export default function CasinoHubPage() {
                   </div>
                   <div>
                     <p className="font-mono text-base font-bold text-purple-300">
-                      25:1
+                      PvP
                     </p>
-                    <p className="text-[11px] text-zinc-400">Perfect Pairs</p>
+                    <p className="text-[11px] text-zinc-400">Modo Pozo 21</p>
                   </div>
                 </div>
               </div>

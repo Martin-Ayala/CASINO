@@ -19,6 +19,7 @@ import { formatChips } from "@/lib/utils";
 interface OpenRoomSummary {
   code: string;
   name: string;
+  gameMode: "dealer" | "pvp";
   playersCount: number;
   maxSeats: number;
   minBet: number;
@@ -37,11 +38,11 @@ export default function BlackjackLobbyPage() {
 
   // Create form state
   const [roomName, setRoomName] = useState("");
+  const [gameMode, setGameMode] = useState<"dealer" | "pvp">("dealer");
   const [minBet, setMinBet] = useState(10);
   const [maxBet, setMaxBet] = useState(2000);
   const [startingChips, setStartingChips] = useState(1000);
   const [dealerHitsSoft17, setDealerHitsSoft17] = useState(false);
-  const [allowSideBet, setAllowSideBet] = useState(true);
   const [withBots, setWithBots] = useState(0);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -87,11 +88,12 @@ export default function BlackjackLobbyPage() {
           autoSeatHost: true,
           withBots,
           settings: {
+            gameMode,
             minBet,
             maxBet,
             startingChips,
             dealerHitsSoft17,
-            allowSideBet,
+            allowSideBet: false,
           },
         }),
       });
@@ -230,24 +232,48 @@ export default function BlackjackLobbyPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-black/30 px-4 py-3">
-                  <div>
-                    <p className="text-xs font-bold text-white">
-                      Perfect Pairs (25:1)
-                    </p>
-                    <p className="text-[11px] text-zinc-400">
-                      Apuesta lateral a pares iniciales
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={allowSideBet}
-                    onChange={(e) => setAllowSideBet(e.target.checked)}
-                    className="h-4 w-4 accent-amber-400"
-                  />
+              {/* Game Mode Selector */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Modo de juego
                 </label>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setGameMode("dealer")}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      gameMode === "dealer"
+                        ? "border-amber-400 bg-amber-400/15"
+                        : "border-white/10 bg-black/30 hover:bg-white/5"
+                    }`}
+                  >
+                    <p className="text-sm font-bold text-white">
+                      🃏 Vs. Crupier (Clásico)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Todos juegan contra la casa. Blackjack paga 3:2.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGameMode("pvp")}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      gameMode === "pvp"
+                        ? "border-purple-400 bg-purple-500/20"
+                        : "border-white/10 bg-black/30 hover:bg-white/5"
+                    }`}
+                  >
+                    <p className="text-sm font-bold text-white">
+                      🏆 Entre Amigos (Pozo 21)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Sin crupier: quien quede más cerca de 21 se lleva el pozo.
+                    </p>
+                  </button>
+                </div>
+              </div>
 
+              {gameMode === "dealer" && (
                 <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-black/30 px-4 py-3">
                   <div>
                     <p className="text-xs font-bold text-white">
@@ -264,7 +290,7 @@ export default function BlackjackLobbyPage() {
                     className="h-4 w-4 accent-amber-400"
                   />
                 </label>
-              </div>
+              )}
 
               <div>
                 <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-400">
@@ -373,6 +399,15 @@ export default function BlackjackLobbyPage() {
                           </span>
                           <span className="rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
                             {r.code}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              r.gameMode === "pvp"
+                                ? "bg-purple-500/25 text-purple-200"
+                                : "bg-emerald-500/20 text-emerald-300"
+                            }`}
+                          >
+                            {r.gameMode === "pvp" ? "Pozo 21" : "Crupier"}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-400">

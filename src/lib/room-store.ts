@@ -227,6 +227,7 @@ export async function listOpenRooms(): Promise<
     code: string;
     name: string;
     gameType: string;
+    gameMode: "dealer" | "pvp";
     playersCount: number;
     maxSeats: number;
     minBet: number;
@@ -235,15 +236,18 @@ export async function listOpenRooms(): Promise<
   }>
 > {
   const supabase = getSupabaseAdminClient();
+  const cutoffIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
 
   if (!supabase) {
     return Array.from(getMemoryStore(true).values())
+      .filter((r) => r.status !== "closed" && !r.publicState.closed && r.updatedAt >= cutoffIso)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 12)
       .map((r) => ({
         code: r.code,
         name: r.name,
         gameType: r.gameType,
+        gameMode: r.publicState.settings.gameMode || "dealer",
         playersCount: r.publicState.seats.filter(Boolean).length,
         maxSeats: r.publicState.settings.maxSeats,
         minBet: r.publicState.settings.minBet,
@@ -257,6 +261,7 @@ export async function listOpenRooms(): Promise<
     .select("code, name, game_type, public_state, updated_at")
     .eq("game_type", "blackjack")
     .neq("status", "closed")
+    .gte("updated_at", cutoffIso)
     .order("updated_at", { ascending: false })
     .limit(12);
 
@@ -268,6 +273,7 @@ export async function listOpenRooms(): Promise<
       code: row.code,
       name: row.name,
       gameType: row.game_type,
+      gameMode: ps?.settings?.gameMode || "dealer",
       playersCount: ps?.seats?.filter(Boolean).length ?? 0,
       maxSeats: ps?.settings?.maxSeats ?? 5,
       minBet: ps?.settings?.minBet ?? 10,

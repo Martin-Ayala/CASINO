@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { leaveSeat, seatPlayer } from "@/games/blackjack/engine";
+import { kickSeat, leaveSeat, seatPlayer } from "@/games/blackjack/engine";
 import {
   getStorageMode,
   getStoredRoomByCode,
@@ -47,7 +47,7 @@ export async function POST(
     }
 
     const body = (await request.json()) as {
-      type: "sit" | "leave" | "add_bot" | "remove_bot";
+      type: "sit" | "leave" | "add_bot" | "remove_bot" | "kick" | "close_room";
       seatIndex?: number;
       playerId: string;
       name?: string;
@@ -115,6 +115,25 @@ export async function POST(
       if (!res.ok) {
         return NextResponse.json({ error: res.error }, { status: 400 });
       }
+    } else if (body.type === "kick") {
+      if (typeof body.seatIndex !== "number") {
+        return NextResponse.json({ error: "Asiento inválido." }, { status: 400 });
+      }
+      const res = kickSeat(state, body.playerId, body.seatIndex);
+      if (!res.ok) {
+        return NextResponse.json({ error: res.error }, { status: 400 });
+      }
+    } else if (body.type === "close_room") {
+      if (body.playerId !== state.hostId) {
+        return NextResponse.json(
+          { error: "Solo el anfitrión puede cerrar la mesa." },
+          { status: 403 }
+        );
+      }
+      state.closed = true;
+      state.lastMessage = "La mesa fue cerrada por el anfitrión.";
+      state.updatedAt = new Date().toISOString();
+      room.status = "closed";
     } else {
       return NextResponse.json({ error: "Acción inválida." }, { status: 400 });
     }

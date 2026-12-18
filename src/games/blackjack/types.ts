@@ -84,7 +84,10 @@ export type RoundPhase =
   | "dealer_turn"
   | "settlement";
 
+export type BlackjackGameMode = "dealer" | "pvp";
+
 export interface TableSettings {
+  gameMode: BlackjackGameMode;
   maxSeats: number;
   minBet: number;
   maxBet: number;
@@ -98,8 +101,10 @@ export interface BlackjackPublicState {
   roomCode: string;
   roomName: string;
   hostId: string;
+  closed?: boolean;
   phase: RoundPhase;
   roundNumber: number;
+  pot: number;
   settings: TableSettings;
   dealerCards: Card[]; // hole card is masked (rank/suit hidden or omitted) when faceUp=false
   dealerValue: number;

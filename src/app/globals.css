@@ -241,3 +241,27 @@
 .animate-light-sweep {
   animation: lightSweep 2.6s ease-in-out infinite;
 }
+
+/* Flying card lifting off the deck and gliding to a player's seat */
+@keyframes flyCardToSeat {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(0.75) rotate(8deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(-18px, -26px, 0) scale(1.06) rotate(-10deg);
+  }
+  85% {
+    opacity: 1;
+    transform: translate3d(var(--fly-x, -220px), var(--fly-y, 190px), 0) scale(0.98) rotate(4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fly-x, -220px), var(--fly-y, 200px), 0) scale(0.88) rotate(0deg);
+  }
+}
+
+.animate-fly-card {
+  animation: flyCardToSeat 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

@@ -22,9 +22,9 @@ export const CASINO_GAMES: CasinoGameDefinition[] = [
     id: "blackjack",
     slug: "blackjack",
     name: "Blackjack 21",
-    tagline: "Clásico de Las Vegas · Multijugador",
+    tagline: "Vs. Crupier o Entre Amigos (Pozo 21)",
     description:
-      "Juega hasta 5 amigos en la misma mesa contra el crupier. Incluye Doblar, Dividir pares, Seguro, apuesta lateral Perfect Pairs y reacciones en vivo.",
+      "Juega hasta 5 amigos en la misma mesa contra el crupier o en modo Pozo 21 entre ustedes donde el más cercano a 21 se lleva todo.",
     status: "live",
     minPlayers: 1,
     maxPlayers: 5,
@@ -35,9 +35,9 @@ export const CASINO_GAMES: CasinoGameDefinition[] = [
     href: "/games/blackjack",
     features: [
       "Hasta 5 asientos",
-      "Pago 3:2 en Blackjack",
+      "Modo Clásico 3:2",
+      "Modo Entre Amigos (Pozo 21)",
       "Split, Double e Insurance",
-      "Perfect Pairs (25:1)",
     ],
   },
   {
