@@ -63,6 +63,28 @@ export const CASINO_GAMES: CasinoGameDefinition[] = [
     ],
   },
   {
+    id: "fnf",
+    slug: "fnf",
+    name: "Funkin' Royale 4K",
+    tagline: "Ritmo estilo FNF · 3 Semanas & Ranking de Amigos",
+    description:
+      "Batalla musical de 4 flechas (← ↓ ↑ → / DFJK / táctil) con beats sintetizados en vivo, barra de vida estilo FNF, combos SICK!! y Top 10 global entre tus amigos.",
+    status: "live",
+    minPlayers: 1,
+    maxPlayers: 1,
+    minBet: 0,
+    maxBet: 0,
+    accentColor: "fuchsia",
+    badge: "Nuevo · Estilo FNF",
+    href: "/games/fnf",
+    features: [
+      "3 pistas (Fácil, Normal, Difícil)",
+      "Flechas, DFJK y táctil móvil",
+      "Beats + voces synth en vivo",
+      "Top 10 Amigos en Supabase",
+    ],
+  },
+  {
     id: "roulette",
     slug: "roulette",
     name: "Ruleta Europea",

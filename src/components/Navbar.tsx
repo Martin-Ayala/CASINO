@@ -96,6 +96,12 @@ export function Navbar({ onProfileChange }: NavbarProps) {
           >
             Monopoly Royale
           </Link>
+          <Link
+            href="/games/fnf"
+            className="transition-colors hover:text-fuchsia-300"
+          >
+            Funkin&apos; 4K
+          </Link>
         </nav>
 
         <div className="flex items-center gap-2.5">
