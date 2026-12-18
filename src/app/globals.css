@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --casino-bg: #070b0a;
+    --casino-felt: #0d3b2e;
+    --casino-felt-deep: #07221b;
+    --casino-gold: #e5c158;
+  }
+
+  body {
+    background-color: var(--casino-bg);
+    color: #f3f4f6;
+    font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display), Georgia, serif;
+}
+
+.casino-felt {
+  background:
+    radial-gradient(ellipse at 50% 25%, rgba(22, 108, 79, 0.92) 0%, rgba(10, 56, 42, 0.96) 52%, rgba(5, 29, 22, 1) 100%);
+  box-shadow:
+    inset 0 0 90px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 2px rgba(229, 193, 88, 0.25),
+    0 24px 64px rgba(0, 0, 0, 0.7);
+}
+
+.card-back-pattern {
+  background-color: #16263f;
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      rgba(229, 193, 88, 0.16) 0px,
+      rgba(229, 193, 88, 0.16) 2px,
+      transparent 2px,
+      transparent 8px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(229, 193, 88, 0.16) 0px,
+      rgba(229, 193, 88, 0.16) 2px,
+      transparent 2px,
+      transparent 8px
+    );
+}
+
+@keyframes cardDeal {
+  0% {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.9) rotate(-4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+.animate-card-deal {
+  animation: cardDeal 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes floatEmote {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.6);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(-8px) scale(1.15);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-44px) scale(0.9);
+  }
+}
+
+.animate-float-emote {
+  animation: floatEmote 2.2s ease-out forwards;
+}
