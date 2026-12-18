@@ -5,6 +5,7 @@ export interface LocalPlayerProfile {
   name: string;
   avatar: string;
   soundMuted: boolean;
+  hasChosenNickname?: boolean;
 }
 
 const STORAGE_KEY = "casino_royale_profile_v1";
@@ -35,6 +36,7 @@ export function loadPlayerProfile(): LocalPlayerProfile {
           name: parsed.name,
           avatar: parsed.avatar || AVATAR_OPTIONS[0],
           soundMuted: Boolean(parsed.soundMuted),
+          hasChosenNickname: Boolean(parsed.hasChosenNickname),
         };
       }
     }
@@ -47,6 +49,7 @@ export function loadPlayerProfile(): LocalPlayerProfile {
     name: `VIP-${Math.floor(100 + Math.random() * 900)}`,
     avatar: AVATAR_OPTIONS[Math.floor(Math.random() * AVATAR_OPTIONS.length)],
     soundMuted: false,
+    hasChosenNickname: false,
   };
   savePlayerProfile(profile);
   return profile;

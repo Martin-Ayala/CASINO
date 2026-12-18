@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Volume2, VolumeX, Spade, Pencil, Check } from "lucide-react";
+import { Volume2, VolumeX, Spade, Pencil, Check, Shield } from "lucide-react";
 import { casinoSound } from "@/games/blackjack/sound";
 import {
   loadPlayerProfile,
@@ -22,12 +22,17 @@ export function Navbar({ onProfileChange }: NavbarProps) {
   const [draftAvatar, setDraftAvatar] = useState("🎩");
 
   useEffect(() => {
-    const p = loadPlayerProfile();
-    setProfile(p);
-    setDraftName(p.name);
-    setDraftAvatar(p.avatar);
-    casinoSound.setMuted(p.soundMuted);
-    onProfileChange?.(p);
+    const sync = () => {
+      const p = loadPlayerProfile();
+      setProfile(p);
+      setDraftName(p.name);
+      setDraftAvatar(p.avatar);
+      casinoSound.setMuted(p.soundMuted);
+      onProfileChange?.(p);
+    };
+    sync();
+    window.addEventListener("casino-profile-updated", sync);
+    return () => window.removeEventListener("casino-profile-updated", sync);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -47,6 +52,7 @@ export function Navbar({ onProfileChange }: NavbarProps) {
       ...profile,
       name: cleanName,
       avatar: draftAvatar,
+      hasChosenNickname: true,
     };
     setProfile(updated);
     savePlayerProfile(updated);
@@ -87,6 +93,14 @@ export function Navbar({ onProfileChange }: NavbarProps) {
         </nav>
 
         <div className="flex items-center gap-2.5">
+          <Link
+            href="/admin"
+            title="Panel de Control (Admin)"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-500 transition hover:border-amber-400/40 hover:text-amber-300"
+          >
+            <Shield className="h-4 w-4" />
+          </Link>
+
           <button
             type="button"
             onClick={toggleMute}

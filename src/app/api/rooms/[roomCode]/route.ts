@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { kickSeat, leaveSeat, seatPlayer } from "@/games/blackjack/engine";
+import { getCasinoSettings } from "@/lib/casino-settings";
 import {
   getStorageMode,
   getStoredRoomByCode,
@@ -13,6 +14,13 @@ export async function GET(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   try {
+    const cfg = await getCasinoSettings();
+    if (!cfg.isActive) {
+      return NextResponse.json(
+        { error: cfg.maintenanceMessage, disabled: true },
+        { status: 503 }
+      );
+    }
     const { roomCode } = await context.params;
     const room = await getStoredRoomByCode(roomCode);
     if (!room) {
@@ -37,6 +45,13 @@ export async function POST(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   try {
+    const cfg = await getCasinoSettings();
+    if (!cfg.isActive) {
+      return NextResponse.json(
+        { error: cfg.maintenanceMessage, disabled: true },
+        { status: 503 }
+      );
+    }
     const { roomCode } = await context.params;
     const room = await getStoredRoomByCode(roomCode);
     if (!room) {

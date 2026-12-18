@@ -15,6 +15,7 @@ import type {
   BlackjackPublicState,
   BlackjackServerSecrets,
 } from "@/games/blackjack/types";
+import { getCasinoSettings } from "@/lib/casino-settings";
 import {
   getStorageMode,
   getStoredRoomByCode,
@@ -58,6 +59,13 @@ export async function POST(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   try {
+    const cfg = await getCasinoSettings();
+    if (!cfg.isActive) {
+      return NextResponse.json(
+        { error: cfg.maintenanceMessage, disabled: true },
+        { status: 503 }
+      );
+    }
     const { roomCode } = await context.params;
     const room = await getStoredRoomByCode(roomCode);
     if (!room) {

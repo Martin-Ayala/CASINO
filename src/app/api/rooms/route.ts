@@ -5,6 +5,7 @@ import {
   seatPlayer,
 } from "@/games/blackjack/engine";
 import type { TableSettings } from "@/games/blackjack/types";
+import { getCasinoSettings } from "@/lib/casino-settings";
 import {
   createStoredRoom,
   getStorageMode,
@@ -17,6 +18,13 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    const cfg = await getCasinoSettings();
+    if (!cfg.isActive) {
+      return NextResponse.json(
+        { error: cfg.maintenanceMessage, disabled: true },
+        { status: 503 }
+      );
+    }
     const rooms = await listOpenRooms();
     return NextResponse.json({
       rooms,
@@ -31,6 +39,13 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const cfg = await getCasinoSettings();
+    if (!cfg.isActive) {
+      return NextResponse.json(
+        { error: cfg.maintenanceMessage, disabled: true },
+        { status: 503 }
+      );
+    }
     const body = (await request.json()) as {
       roomName?: string;
       hostId?: string;

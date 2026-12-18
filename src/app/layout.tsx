@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Playfair_Display, Plus_Jakarta_Sans } from "next/font/google";
+import { CasinoGuard } from "@/components/CasinoGuard";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -28,7 +29,7 @@ export default function RootLayout({
   return (
     <html lang="es" className={`${plusJakarta.variable} ${playfair.variable}`}>
       <body className="min-h-screen bg-[#070b0a] text-zinc-100 antialiased selection:bg-amber-400/30 selection:text-amber-100">
-        {children}
+        <CasinoGuard>{children}</CasinoGuard>
       </body>
     </html>
   );

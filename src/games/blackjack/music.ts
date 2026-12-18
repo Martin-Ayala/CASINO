@@ -18,7 +18,7 @@ const CHORDS: Record<CasinoMusicMood, number[][]> = {
     [77.78, 196.0, 233.08, 293.66, 349.23],
     [130.81, 233.08, 293.66, 329.63, 415.3],
   ],
-  // Showdown Suspense: Deep minor pulse
+  // Showdown Suspense: Deep cinematic minor pulse
   tension: [
     [73.42, 174.61, 220.0, 261.63],
     [69.3, 174.61, 207.65, 261.63],
@@ -30,15 +30,23 @@ const CHORDS: Record<CasinoMusicMood, number[][]> = {
     [174.61, 261.63, 329.63, 392.0, 440.0],
     [196.0, 293.66, 329.63, 392.0, 493.88],
     [130.81, 261.63, 329.63, 392.0, 523.25],
-    [130.81, 293.66, 329.63, 392.0, 523.25],
+    [130.81, 261.63, 329.63, 392.0, 523.25],
   ],
 };
 
+// Gentle electric-piano melody notes per mood (0 = rest)
+const MELODY: Record<CasinoMusicMood, number[]> = {
+  lounge: [523.25, 0, 659.25, 587.33, 493.88, 0, 523.25, 0, 440.0, 523.25, 587.33, 0, 493.88, 0, 392.0, 0],
+  groove: [523.25, 622.25, 0, 587.33, 523.25, 0, 466.16, 523.25, 587.33, 0, 622.25, 587.33, 523.25, 466.16, 392.0, 0],
+  tension: [440.0, 0, 0, 415.3, 440.0, 0, 466.16, 0, 440.0, 0, 0, 392.0, 349.23, 0, 329.63, 0],
+  victory: [523.25, 659.25, 783.99, 1046.5, 987.77, 783.99, 880.0, 1046.5],
+};
+
 const MOOD_STEP_MS: Record<CasinoMusicMood, number> = {
-  lounge: 680,
-  groove: 480,
-  tension: 390,
-  victory: 420,
+  lounge: 560,
+  groove: 400,
+  tension: 360,
+  victory: 340,
 };
 
 class CasinoMusicEngine {
@@ -59,17 +67,13 @@ class CasinoMusicEngine {
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.16;
+      this.masterGain.gain.value = 0.48;
 
-      // Warm lounge low-pass filter so tones stay silky and never harsh
       const filter = this.ctx.createBiquadFilter();
       filter.type = "lowpass";
-      filter.frequency.value = 1400;
+      filter.frequency.value = 2800;
       this.masterGain.connect(filter);
       filter.connect(this.ctx.destination);
-    }
-    if (this.ctx.state === "suspended") {
-      this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
@@ -82,12 +86,21 @@ class CasinoMusicEngine {
     return this.mood;
   }
 
-  setEnabled(on: boolean) {
+  async setEnabled(on: boolean) {
     if (this.enabled === on) return;
     this.enabled = on;
     if (on) {
-      this.ensureContext();
-      this.restartLoop();
+      const ctx = this.ensureContext();
+      if (ctx && ctx.state === "suspended") {
+        try {
+          await ctx.resume();
+        } catch {
+          // ignore autoplay block
+        }
+      }
+      if (this.enabled) {
+        this.restartLoop();
+      }
     } else {
       this.stopLoop();
     }
@@ -119,7 +132,7 @@ class CasinoMusicEngine {
     freq: number,
     duration: number,
     volume: number,
-    type: OscillatorType = "sine",
+    type: OscillatorType = "triangle",
     delay = 0
   ) {
     const ctx = this.ctx;
@@ -132,7 +145,7 @@ class CasinoMusicEngine {
     osc.frequency.setValueAtTime(freq, now);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + 0.045);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.03);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
@@ -141,12 +154,12 @@ class CasinoMusicEngine {
     osc.stop(now + duration + 0.05);
   }
 
-  private playSoftHat(volume = 0.045) {
+  private playSoftHat(volume = 0.09) {
     const ctx = this.ctx;
     const master = this.masterGain;
     if (!ctx || !master) return;
     const now = ctx.currentTime;
-    const len = Math.floor(ctx.sampleRate * 0.035);
+    const len = Math.floor(ctx.sampleRate * 0.04);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < len; i++) {
@@ -157,11 +170,11 @@ class CasinoMusicEngine {
 
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = 5000;
+    hp.frequency.value = 4500;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
 
     src.connect(hp);
     hp.connect(gain);
@@ -172,62 +185,75 @@ class CasinoMusicEngine {
   private tick() {
     if (!this.enabled) return;
     const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== "running") return;
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+      return;
+    }
 
     const chordIdx = Math.floor(this.step / 4) % 4;
     const beatInBar = this.step % 4;
     const chord = CHORDS[this.mood][chordIdx];
     const bassFreq = chord[0];
+    const melodyArr = MELODY[this.mood];
+    const melodyNote = melodyArr[this.step % melodyArr.length];
 
     if (this.mood === "lounge") {
-      // Soft Rhodes chord on beat 0, walking bass on 0 and 2
       if (beatInBar === 0) {
         chord.slice(1).forEach((f, i) => {
-          this.playWarmTone(f, 2.2, 0.14, "sine", i * 0.03);
+          this.playWarmTone(f, 1.9, 0.22, "sine", i * 0.025);
         });
       }
       if (beatInBar === 0 || beatInBar === 2) {
         this.playWarmTone(
           beatInBar === 0 ? bassFreq : bassFreq * 1.5,
-          0.9,
-          0.28,
+          0.75,
+          0.38,
           "triangle"
         );
       }
+      if (melodyNote > 0) {
+        this.playWarmTone(melodyNote, 0.52, 0.24, "triangle", 0.02);
+      }
       if (beatInBar === 1 || beatInBar === 3) {
-        this.playSoftHat(0.03);
+        this.playSoftHat(0.07);
       }
     } else if (this.mood === "groove") {
       if (beatInBar === 0 || beatInBar === 2) {
         chord.slice(1).forEach((f, i) => {
-          this.playWarmTone(f, 0.85, 0.11, "triangle", i * 0.015);
+          this.playWarmTone(f, 0.72, 0.18, "triangle", i * 0.015);
         });
       }
       this.playWarmTone(
         beatInBar % 2 === 0 ? bassFreq : bassFreq * 1.25,
-        0.42,
-        0.26,
+        0.38,
+        0.36,
         "triangle"
       );
-      this.playSoftHat(beatInBar % 2 === 1 ? 0.055 : 0.025);
+      if (melodyNote > 0) {
+        this.playWarmTone(melodyNote, 0.36, 0.26, "sine");
+      }
+      this.playSoftHat(beatInBar % 2 === 1 ? 0.1 : 0.05);
     } else if (this.mood === "tension") {
-      // Heartbeat bass pulse + eerie high shimmer
       if (beatInBar === 0 || beatInBar === 1) {
-        this.playWarmTone(bassFreq, 0.34, 0.38, "sine");
+        this.playWarmTone(bassFreq, 0.34, 0.5, "sine");
       }
       if (beatInBar === 0) {
         chord.slice(1).forEach((f) => {
-          this.playWarmTone(f, 1.4, 0.08, "sine");
+          this.playWarmTone(f, 1.2, 0.16, "sine");
         });
       }
+      if (melodyNote > 0) {
+        this.playWarmTone(melodyNote, 0.45, 0.2, "triangle");
+      }
     } else if (this.mood === "victory") {
-      // Celebratory sparkling arpeggio
-      const note = chord[1 + (this.step % (chord.length - 1))];
-      this.playWarmTone(note * 1.5, 0.55, 0.16, "triangle");
+      if (melodyNote > 0) {
+        this.playWarmTone(melodyNote, 0.48, 0.28, "triangle");
+      }
       if (beatInBar === 0) {
-        this.playWarmTone(bassFreq, 1.2, 0.28, "triangle");
+        this.playWarmTone(bassFreq, 1.1, 0.38, "triangle");
         chord.slice(1).forEach((f) => {
-          this.playWarmTone(f, 1.2, 0.11, "sine");
+          this.playWarmTone(f, 1.1, 0.18, "sine");
         });
       }
     }
