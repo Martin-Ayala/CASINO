@@ -12,7 +12,9 @@ import {
   Flame,
   Info,
   Lightbulb,
+  Lock,
   LogOut,
+  Music,
   Plus,
   Power,
   RefreshCw,
@@ -31,6 +33,7 @@ import {
   canSplitHand,
   evaluateCards,
 } from "@/games/blackjack/engine";
+import { casinoMusic, type CasinoMusicMood } from "@/games/blackjack/music";
 import { casinoSound } from "@/games/blackjack/sound";
 import type {
   BlackjackActionType,
@@ -142,6 +145,12 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   const [dealerHoleRevealed, setDealerHoleRevealed] = useState(true);
   const [visibleDealerCount, setVisibleDealerCount] = useState(2);
   const [settlementRevealed, setSettlementRevealed] = useState(true);
+  const [pvpRevealedSeats, setPvpRevealedSeats] = useState<Set<number>>(
+    () => new Set()
+  );
+  const [pvpSpotlightSeat, setPvpSpotlightSeat] = useState<number | null>(null);
+  const [musicOn, setMusicOn] = useState(false);
+  const [musicMood, setMusicMood] = useState<CasinoMusicMood>("lounge");
   const [confettiKey, setConfettiKey] = useState(0);
   const [confettiIntensity, setConfettiIntensity] = useState<
     "win" | "blackjack"
@@ -262,8 +271,36 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
   useEffect(() => {
     setProfile(loadPlayerProfile());
     fetchRoom();
-    return () => clearRevealTimers();
+    return () => {
+      clearRevealTimers();
+      casinoMusic.setEnabled(false);
+    };
   }, [fetchRoom, clearRevealTimers]);
+
+  // Adaptive dynamic casino soundtrack synced to game moment
+  useEffect(() => {
+    if (!state) return;
+    let nextMood: CasinoMusicMood = "lounge";
+    if (state.phase === "betting") {
+      nextMood = "lounge";
+    } else if (state.phase === "playing" || state.phase === "insurance") {
+      nextMood = "groove";
+    } else if (state.phase === "settlement") {
+      nextMood = settlementRevealed ? "victory" : "tension";
+    }
+    setMusicMood(nextMood);
+    casinoMusic.setMood(nextMood);
+  }, [state, settlementRevealed]);
+
+  const toggleMusic = () => {
+    const next = !musicOn;
+    setMusicOn(next);
+    casinoMusic.setEnabled(next);
+    if (next) {
+      casinoMusic.setMood(musicMood);
+      showToast("🎵 Música dinámica del casino activada");
+    }
+  };
 
   // Dramatic staged choreography when rounds deal or settle!
   useEffect(() => {
@@ -282,6 +319,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       setDealerHoleRevealed(false);
       setVisibleDealerCount(2);
       setSettlementRevealed(false);
+      setPvpRevealedSeats(new Set());
+      setPvpSpotlightSeat(null);
       triggerSplash(
         "¡APUESTAS CERRADAS!",
         `Ronda #${state.roundNumber} · Repartiendo cartas`,
@@ -309,20 +348,47 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       return;
     }
 
-    // 2. Entered settlement -> PvP instant showdown OR dramatic dealer reveal!
+    // 2. Entered settlement -> PvP 1-by-1 slow Showdown OR dramatic dealer reveal!
     if (state.phase === "settlement" && prevPhase !== "settlement") {
       clearRevealTimers();
       const isPvP = state.settings.gameMode === "pvp";
       const totalDealerCards = state.dealerCards.length;
 
-      // Start with hole card still face-down (in dealer mode)
       setDealerHoleRevealed(isPvP);
       setVisibleDealerCount(Math.min(2, totalDealerCards));
       setSettlementRevealed(false);
+      setPvpRevealedSeats(new Set());
+      setPvpSpotlightSeat(null);
 
       let currentDelay = 0;
 
-      if (!isPvP) {
+      if (isPvP) {
+        triggerSplash(
+          "🎴 ¡SHOWDOWN!",
+          "Revelando las cartas uno por uno...",
+          "gold"
+        );
+        const seatsToReveal = state.seats
+          .filter((s): s is PlayerSeat => s !== null && s.hands.length > 0)
+          .map((s) => s.seatIndex);
+
+        currentDelay = 700;
+        seatsToReveal.forEach((seatIdx, idx) => {
+          const revealAt = currentDelay + idx * 1350;
+          const tReveal = setTimeout(() => {
+            setPvpSpotlightSeat(seatIdx);
+            setPvpRevealedSeats((prev) => {
+              const next = new Set(prev);
+              next.add(seatIdx);
+              return next;
+            });
+            casinoSound.playCardFlip();
+          }, revealAt);
+          revealTimersRef.current.push(tReveal);
+        });
+        currentDelay =
+          currentDelay + Math.max(0, seatsToReveal.length - 1) * 1350 + 500;
+      } else {
         // Step A: Flip dealer hole card after 420ms suspense
         const tFlip = setTimeout(() => {
           setDealerHoleRevealed(true);
@@ -346,6 +412,7 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
       // Step C: Reveal final win/lose/blackjack badges + confetti + sounds
       const tSettle = setTimeout(() => {
+        setPvpSpotlightSeat(null);
         setSettlementRevealed(true);
 
         // Update session win streaks
@@ -368,7 +435,36 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
           return next;
         });
 
-        // Audio + confetti + Vegas splash for current player
+        // Grand PvP Winner Celebration (visible to everyone!)
+        if (isPvP) {
+          const pvpWinners = state.seats.filter(
+            (s): s is PlayerSeat =>
+              s !== null &&
+              s.hands.some((h) => h.outcome === "win" || h.outcome === "blackjack")
+          );
+          if (pvpWinners.length > 0) {
+            casinoSound.playBlackjack();
+            setConfettiIntensity("blackjack");
+            setConfettiKey((k) => k + 1);
+            // Second celebratory confetti cannon 550ms later!
+            const tConfetti2 = setTimeout(() => {
+              setConfettiKey((k) => k + 1);
+            }, 550);
+            revealTimersRef.current.push(tConfetti2);
+            const winnerNames = pvpWinners.map((w) => w.name).join(" & ");
+            triggerSplash(
+              `👑 ¡${winnerNames.toUpperCase()} GANA!`,
+              `Pozo de ${formatChips(state.pot)}`,
+              "gold"
+            );
+          } else {
+            casinoSound.playPush();
+            triggerSplash("¡TODOS SE PASARON!", "Se devuelven las apuestas", "neutral");
+          }
+          return;
+        }
+
+        // Classic Dealer Mode Audio + confetti + Vegas splash for current player
         if (profile) {
           const mySeat = state.seats.find(
             (s) => s?.playerId === profile.playerId
@@ -406,7 +502,9 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
             } else {
               casinoSound.playBust();
               triggerSplash(
-                state.dealerBlackjack ? "BLACKJACK DE LA CASA" : "SUERTE EN LA PRÓXIMA",
+                state.dealerBlackjack
+                  ? "BLACKJACK DE LA CASA"
+                  : "SUERTE EN LA PRÓXIMA",
                 undefined,
                 "rose"
               );
@@ -424,6 +522,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
       setDealerHoleRevealed(false);
       setVisibleDealerCount(2);
       setSettlementRevealed(false);
+      setPvpRevealedSeats(new Set());
+      setPvpSpotlightSeat(null);
     }
   }, [state, profile, clearRevealTimers, launchFlyingCard, triggerSplash]);
 
@@ -817,10 +917,30 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
     state.phase === "settlement" && !settlementRevealed;
 
   const displayedStatusText = isAnimatingDealer
-    ? !dealerHoleRevealed
+    ? isPvP
+      ? pvpSpotlightSeat !== null && state.seats[pvpSpotlightSeat]
+        ? `🎴 Revelando las cartas de ${state.seats[pvpSpotlightSeat]!.name}...`
+        : "🎴 ¡Showdown! Preparando revelación..."
+      : !dealerHoleRevealed
       ? "El crupier revela su carta oculta..."
       : "El crupier está pidiendo carta..."
     : state.lastMessage;
+
+  const MUSIC_MOOD_LABEL: Record<CasinoMusicMood, string> = {
+    lounge: "Lounge",
+    groove: "Groove",
+    tension: "Suspenso",
+    victory: "Victoria",
+  };
+
+  // Radial seat coordinates around the Round Table on desktop (lg+)
+  const ROUND_SEAT_POS: Record<number, string> = {
+    0: "lg:absolute lg:left-[4%] lg:top-[7%] lg:w-[230px]",
+    1: "lg:absolute lg:right-[4%] lg:top-[7%] lg:w-[230px]",
+    2: "lg:absolute lg:bottom-[3%] lg:left-1/2 lg:-translate-x-1/2 lg:w-[250px]",
+    3: "lg:absolute lg:bottom-[18%] lg:left-[3%] lg:w-[230px]",
+    4: "lg:absolute lg:bottom-[18%] lg:right-[3%] lg:w-[230px]",
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-[#070b0a]">
@@ -875,6 +995,24 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Dynamic Casino Music Toggle */}
+            <button
+              type="button"
+              onClick={toggleMusic}
+              title="Activar o desactivar música dinámica del casino"
+              className={cn(
+                "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition",
+                musicOn
+                  ? "border-purple-400/50 bg-purple-500/20 text-purple-200"
+                  : "border-white/10 bg-white/5 text-zinc-300 hover:border-purple-400/35"
+              )}
+            >
+              <Music className={cn("h-3.5 w-3.5", musicOn && "animate-pulse")} />
+              <span className="hidden sm:inline">
+                {musicOn ? MUSIC_MOOD_LABEL[musicMood] : "Música"}
+              </span>
+            </button>
+
             {/* Strategy Coach Toggle */}
             <button
               type="button"
@@ -995,7 +1133,14 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
 
       {/* Main Casino Felt Area */}
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-between gap-4 px-3 py-4 sm:px-6">
-        <div className="casino-felt relative flex flex-1 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-[#3a2818] px-4 py-6 sm:rounded-[3rem] sm:px-8 sm:py-8">
+        <div
+          className={cn(
+            "relative flex flex-1 flex-col justify-between overflow-hidden border-4 border-[#3a2818] px-4 py-6 sm:px-8 sm:py-8",
+            isPvP
+              ? "casino-round-felt rounded-[2.5rem] lg:min-h-[650px] lg:justify-center lg:rounded-[18rem]"
+              : "casino-felt rounded-[2rem] sm:rounded-[3rem]"
+          )}
+        >
           {/* Dynamic Ambient Casino Spotlight */}
           <div
             className={cn(
@@ -1179,8 +1324,15 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
             </div>
           )}
 
-          {/* 5 Player Seats */}
-          <div className="relative z-10 mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* 5 Player Seats (Circular around Round Table in PvP, 5-column arc in Classic) */}
+          <div
+            className={cn(
+              "relative z-10 mt-6",
+              isPvP
+                ? "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:static lg:mt-0 lg:block"
+                : "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5"
+            )}
+          >
             {state.seats.map((seat, seatIdx) => {
               const isActiveSeat =
                 (state.phase === "playing" || state.phase === "insurance") &&
@@ -1188,12 +1340,21 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
               const isMine = seat?.playerId === profile?.playerId;
               const seatEmotes = emotes.filter((e) => e.seatIndex === seatIdx);
               const streak = seat ? winStreaks[seat.playerId] || 0 : 0;
+              const isSpotlighted = isPvP && pvpSpotlightSeat === seatIdx;
+              const isPvpSeatRevealed =
+                !isPvP ||
+                (state.phase === "settlement" &&
+                  (pvpRevealedSeats.has(seatIdx) || settlementRevealed));
+              const roundPosClass = isPvP ? ROUND_SEAT_POS[seatIdx] || "" : "";
 
               if (!seat) {
                 return (
                   <div
                     key={seatIdx}
-                    className="flex min-h-[205px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-amber-200/20 bg-black/15 p-4 text-center transition hover:border-amber-300/40 hover:bg-black/25"
+                    className={cn(
+                      "flex min-h-[165px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-amber-200/20 bg-black/20 p-3.5 text-center backdrop-blur-sm transition hover:border-amber-300/40 hover:bg-black/30",
+                      roundPosClass
+                    )}
                   >
                     <span className="text-[11px] font-semibold uppercase tracking-widest text-amber-200/40">
                       Asiento {seatIdx + 1}
@@ -1255,12 +1416,15 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                 <div
                   key={seat.playerId}
                   className={cn(
-                    "relative flex min-h-[218px] flex-col justify-between rounded-2xl border p-3 transition-all duration-300",
-                    isActiveSeat
-                      ? "animate-turn-glow border-amber-400 bg-black/55"
+                    "relative flex min-h-[195px] flex-col justify-between rounded-2xl border p-3 backdrop-blur-sm transition-all duration-300",
+                    roundPosClass,
+                    isSpotlighted
+                      ? "animate-turn-glow z-30 scale-105 border-amber-300 bg-black/75 shadow-[0_0_45px_rgba(251,191,36,0.5)]"
+                      : isActiveSeat
+                      ? "animate-turn-glow border-amber-400 bg-black/60"
                       : isMine
-                      ? "border-emerald-400/45 bg-black/40"
-                      : "border-white/10 bg-black/30",
+                      ? "border-emerald-400/50 bg-black/45"
+                      : "border-white/15 bg-black/35",
                     seatAllBusted && "animate-bust-shake"
                   )}
                 >
@@ -1420,10 +1584,24 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                           });
                           const isHandActive =
                             isActiveSeat && seat.activeHandIndex === handIdx;
-                          const showFinalBadge =
-                            hand.outcome === "bust" ||
-                            (state.phase === "settlement" &&
-                              settlementRevealed);
+
+                          // In PvP mode:
+                          // - Opponents' cards stay hidden until their turn in the 1-by-1 Showdown!
+                          // - When ANY player stands, their cards tuck face-down onto the felt until Showdown!
+                          const isTuckedOnTable =
+                            isPvP && hand.isStood && !isPvpSeatRevealed;
+                          const hideCardsFaceDown =
+                            isPvP &&
+                            !isPvpSeatRevealed &&
+                            (!isMine || hand.isStood);
+                          const hideNumericTotal =
+                            isPvP && !isPvpSeatRevealed && !isMine;
+
+                          const showFinalBadge = isPvP
+                            ? state.phase === "settlement" && settlementRevealed
+                            : hand.outcome === "bust" ||
+                              (state.phase === "settlement" &&
+                                settlementRevealed);
                           const badge = showFinalBadge
                             ? outcomeBadge(hand)
                             : null;
@@ -1434,7 +1612,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                               className={cn(
                                 "flex flex-col items-center rounded-xl p-1.5 transition",
                                 isHandActive &&
-                                  "bg-amber-400/10 ring-1 ring-amber-400/60"
+                                  "bg-amber-400/10 ring-1 ring-amber-400/60",
+                                isTuckedOnTable && "animate-cards-tuck"
                               )}
                             >
                               <div className="flex items-center">
@@ -1443,7 +1622,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                                     key={card.id}
                                     card={card}
                                     index={cIdx}
-                                    compact={seat.hands.length > 1}
+                                    compact={isPvP || seat.hands.length > 1}
+                                    forceFaceDown={hideCardsFaceDown}
                                     highlight={
                                       showFinalBadge &&
                                       hand.outcome === "blackjack"
@@ -1451,7 +1631,8 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                                         : showFinalBadge &&
                                           hand.outcome === "win"
                                         ? "win"
-                                        : hand.outcome === "bust"
+                                        : showFinalBadge &&
+                                          hand.outcome === "bust"
                                         ? "bust"
                                         : "none"
                                     }
@@ -1460,33 +1641,39 @@ export function BlackjackTable({ roomCode }: BlackjackTableProps) {
                               </div>
 
                               <div className="mt-2 flex flex-wrap items-center justify-center gap-1">
-                                <span
-                                  className={cn(
-                                    "rounded-full px-2 py-0.5 font-mono text-[11px] font-bold",
-                                    evalRes.isBust
-                                      ? "bg-rose-500/30 text-rose-200"
-                                      : evalRes.isBlackjack
-                                      ? "bg-amber-400 text-zinc-950"
-                                      : "bg-black/60 text-zinc-100"
-                                  )}
-                                >
-                                  {evalRes.total}
-                                  {evalRes.isSoft && evalRes.total < 21
-                                    ? "S"
-                                    : ""}
-                                </span>
+                                {hideNumericTotal ? (
+                                  <span className="rounded-full bg-black/70 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-200/80">
+                                    ??
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={cn(
+                                      "rounded-full px-2 py-0.5 font-mono text-[11px] font-bold",
+                                      evalRes.isBust
+                                        ? "bg-rose-500/30 text-rose-200"
+                                        : evalRes.isBlackjack
+                                        ? "bg-amber-400 text-zinc-950"
+                                        : "bg-black/60 text-zinc-100"
+                                    )}
+                                  >
+                                    {evalRes.total}
+                                    {evalRes.isSoft && evalRes.total < 21
+                                      ? "S"
+                                      : ""}
+                                  </span>
+                                )}
                                 <span className="rounded-full bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
                                   {formatChips(hand.bet)}
                                   {hand.isDoubled ? " (2x)" : ""}
                                 </span>
                               </div>
 
-                              {hand.sideBetOutcome !== "none" &&
-                                hand.sideBetPayout > 0 && (
-                                  <span className="mt-1 rounded-full bg-purple-500 px-2 py-0.5 text-[10px] font-bold text-white">
-                                    PAIR +{formatChips(hand.sideBetPayout)}
-                                  </span>
-                                )}
+                              {isTuckedOnTable && (
+                                <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-black/70 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  Plantado en mesa
+                                </span>
+                              )}
 
                               {badge && (
                                 <span

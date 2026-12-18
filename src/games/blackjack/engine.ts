@@ -429,9 +429,27 @@ export function rebuyChips(
 
 function findNextPlayableSeat(
   state: BlackjackPublicState,
-  startSeatIndex: number
+  startSeatIndex: number,
+  wrap = false
 ): number | null {
-  for (let i = startSeatIndex; i < state.seats.length; i++) {
+  const len = state.seats.length;
+  if (wrap) {
+    for (let offset = 0; offset < len; offset++) {
+      const i = (startSeatIndex + offset) % len;
+      const seat = state.seats[i];
+      if (!seat || seat.hands.length === 0) continue;
+      const nextHandIdx = seat.hands.findIndex(
+        (h) => !h.isStood && !h.isBust && !h.isBlackjack
+      );
+      if (nextHandIdx !== -1) {
+        seat.activeHandIndex = nextHandIdx;
+        return i;
+      }
+    }
+    return null;
+  }
+
+  for (let i = startSeatIndex; i < len; i++) {
     const seat = state.seats[i];
     if (!seat || seat.hands.length === 0) continue;
     const nextHandIdx = seat.hands.findIndex(
@@ -722,40 +740,52 @@ export function handleInsurance(
 
 function advanceTurn(
   state: BlackjackPublicState,
-  secrets: BlackjackServerSecrets
+  secrets: BlackjackServerSecrets,
+  customPrefix?: string
 ): void {
   if (state.activeSeatIndex === null) {
     revealAndSettle(state, secrets);
     return;
   }
 
-  const currentSeat = state.seats[state.activeSeatIndex];
-  if (currentSeat) {
-    const nextHandInSeat = currentSeat.hands.findIndex(
-      (h, idx) =>
-        idx > currentSeat.activeHandIndex &&
-        !h.isStood &&
-        !h.isBust &&
-        !h.isBlackjack
-    );
-    if (nextHandInSeat !== -1) {
-      currentSeat.activeHandIndex = nextHandInSeat;
-      state.lastMessage = `${currentSeat.name} juega su mano #${nextHandInSeat + 1}.`;
-      state.updatedAt = new Date().toISOString();
-      return;
+  const isPvP = state.settings.gameMode === "pvp";
+
+  if (!isPvP) {
+    const currentSeat = state.seats[state.activeSeatIndex];
+    if (currentSeat) {
+      const nextHandInSeat = currentSeat.hands.findIndex(
+        (h, idx) =>
+          idx > currentSeat.activeHandIndex &&
+          !h.isStood &&
+          !h.isBust &&
+          !h.isBlackjack
+      );
+      if (nextHandInSeat !== -1) {
+        currentSeat.activeHandIndex = nextHandInSeat;
+        state.lastMessage = `${currentSeat.name} juega su mano #${nextHandInSeat + 1}.`;
+        state.updatedAt = new Date().toISOString();
+        return;
+      }
     }
   }
 
-  const nextSeat = findNextPlayableSeat(state, state.activeSeatIndex + 1);
+  const nextSeat = findNextPlayableSeat(
+    state,
+    state.activeSeatIndex + 1,
+    isPvP
+  );
   if (nextSeat !== null) {
     state.activeSeatIndex = nextSeat;
     state.turnStartedAt = new Date().toISOString();
-    state.lastMessage = `Turno de ${state.seats[nextSeat]!.name}.`;
+    const nextName = state.seats[nextSeat]!.name;
+    state.lastMessage = customPrefix
+      ? `${customPrefix} · Turno de ${nextName}.`
+      : `Turno de ${nextName}.`;
     state.updatedAt = new Date().toISOString();
     return;
   }
 
-  // No more players left -> Dealer's turn and settlement
+  // No more players left -> Showdown / Dealer's turn and settlement
   revealAndSettle(state, secrets);
 }
 
@@ -779,6 +809,8 @@ export function playerAction(
     return { ok: false, error: "Esta mano ya finalizó." };
   }
 
+  const isPvP = state.settings.gameMode === "pvp";
+
   if (action === "hit") {
     hand.cards.push(drawCard(state, secrets, true));
     const res = evaluateCards(hand.cards, { isSplitHand: hand.isSplit });
@@ -786,12 +818,24 @@ export function playerAction(
       hand.isBust = true;
       hand.isStood = true;
       hand.outcome = "bust";
-      state.lastMessage = `${seat.name} se pasó (${res.total}).`;
-      advanceTurn(state, secrets);
+      if (isPvP) {
+        // Keep outcome secret until Showdown!
+        advanceTurn(state, secrets, `${seat.name} tomó carta`);
+      } else {
+        state.lastMessage = `${seat.name} se pasó (${res.total}).`;
+        advanceTurn(state, secrets);
+      }
     } else if (res.total === 21) {
       hand.isStood = true;
-      state.lastMessage = `${seat.name} llegó a 21!`;
-      advanceTurn(state, secrets);
+      if (isPvP) {
+        advanceTurn(state, secrets, `${seat.name} tomó carta`);
+      } else {
+        state.lastMessage = `${seat.name} llegó a 21!`;
+        advanceTurn(state, secrets);
+      }
+    } else if (isPvP) {
+      // In PvP round-robin mode: 1 card per turn, then pass turn immediately!
+      advanceTurn(state, secrets, `${seat.name} tomó una carta`);
     } else {
       state.lastMessage = `${seat.name} pidió carta (${res.total}).`;
       state.updatedAt = new Date().toISOString();
@@ -802,8 +846,16 @@ export function playerAction(
   if (action === "stand") {
     hand.isStood = true;
     const res = evaluateCards(hand.cards, { isSplitHand: hand.isSplit });
-    state.lastMessage = `${seat.name} se plantó en ${res.total}.`;
-    advanceTurn(state, secrets);
+    if (isPvP) {
+      advanceTurn(
+        state,
+        secrets,
+        `${seat.name} se plantó y bajó sus cartas 🔒`
+      );
+    } else {
+      state.lastMessage = `${seat.name} se plantó en ${res.total}.`;
+      advanceTurn(state, secrets);
+    }
     return { ok: true };
   }
 
